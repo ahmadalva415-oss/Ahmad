@@ -1,0 +1,3928 @@
+-- =========================================================================
+--  ASH₃ Hub • Grow a Garden (Christmas & Fall + Harvest Speed Control)
+-- =========================================================================
+
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if type(env.ASH3_Cleanup) == "function" then
+    pcall(env.ASH3_Cleanup)
+end
+
+local okUi, WindUI = pcall(function()
+    return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+end)
+if not okUi or type(WindUI) ~= "table" then
+    warn("[ASH3] فشل تحميل مكتبة WindUI:", tostring(WindUI))
+    return
+end
+
+-- [1] الخدمات الأساسية والثوابت
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+local Lighting = game:GetService("Lighting")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+local LocalPlayer = Players.LocalPlayer
+
+local SELECT_ALL_LABEL = "Select All"
+local NO_MUTATION_LABEL = "بدون تطويرة (Normal)"
+local AUTOSAVE_FOLDER = "ASH3_GrowAGarden"
+local AUTOSAVE_FILE = AUTOSAVE_FOLDER .. "/autosave.json"
+local AUTOSAVE_FALLBACK_FILE = "ASH3_GrowAGarden_autosave.json"
+
+local PLANT_MODE_UNDER_PLAYER = "تحتك (مكان وقوفك)"
+local PLANT_MODE_RANDOM = "مكان عشوائي (Random)"
+local SHOVEL_COND_HAS = "حذف الفاكهة بالتطويرة المختارة"
+local SHOVEL_COND_WITHOUT = "حذف الفاكهة بدون التطويرة المختارة"
+
+local PLANT_SPEED_SLOW = "بطئ"
+local PLANT_SPEED_MEDIUM = "وسط"
+local PLANT_SPEED_FAST = "سريع"
+local PLANT_SPEED_VERY_FAST = "سريع جداً"
+
+local PLANT_SPEED_PRESETS = {
+    [PLANT_SPEED_SLOW] = { betweenSeeds = 0.70, loopWait = 0.85, equipWait = 0.12 },
+    [PLANT_SPEED_MEDIUM] = { betweenSeeds = 0.30, loopWait = 0.35, equipWait = 0.07 },
+    [PLANT_SPEED_FAST] = { betweenSeeds = 0.08, loopWait = 0.10, equipWait = 0.03 },
+    [PLANT_SPEED_VERY_FAST] = { betweenSeeds = 0.01, loopWait = 0.02, equipWait = 0.01 },
+}
+
+local HARVEST_SPEED_MEDIUM = "متوسط"
+local HARVEST_SPEED_FAST = "سريع"
+local HARVEST_SPEED_VERY_FAST = "سريع جداً"
+
+local HARVEST_SPEED_PRESETS = {
+    [HARVEST_SPEED_MEDIUM] = { batchSize = 20, batchWait = 0.12, loopWait = 0.45 },
+    [HARVEST_SPEED_FAST] = { batchSize = 35, batchWait = 0.04, loopWait = 0.15 },
+    [HARVEST_SPEED_VERY_FAST] = { batchSize = 60, batchWait = 0, loopWait = 0.03 },
+}
+
+local FALL_LOGO = "rbxassetid://103037270414393"
+local CHRISTMAS_LOGO = "rbxassetid://129483290484051"
+
+local THEME_DEFAULTS = {
+    Fall = {
+        Name = "Fall",
+        Accent = Color3.fromHex("#D96B1E"),
+        Dialog = Color3.fromHex("#24150D"),
+        Outline = Color3.fromHex("#E89B42"),
+        Text = Color3.fromHex("#FFF5EB"),
+        Placeholder = Color3.fromHex("#C2A68C"),
+        Background = Color3.fromHex("#180E08"),
+        Button = Color3.fromHex("#4A2814"),
+        Icon = Color3.fromHex("#F28C38"),
+    },
+    Christmas = {
+        Name = "Christmas",
+        Accent = Color3.fromHex("#D92332"),
+        Dialog = Color3.fromHex("#211014"),
+        Outline = Color3.fromHex("#22C55E"),
+        Text = Color3.fromHex("#FFFFFF"),
+        Placeholder = Color3.fromHex("#CBD5E1"),
+        Background = Color3.fromHex("#140A0D"),
+        Button = Color3.fromHex("#3B151D"),
+        Icon = Color3.fromHex("#FF4D5E"),
+    },
+}
+
+local function registerThemesWithAccent(customAccent)
+    pcall(function()
+        for tName, base in pairs(THEME_DEFAULTS) do
+            local useCustom = customAccent and (tName == "Christmas" or tName == "Fall")
+            WindUI:AddTheme({
+                Name = base.Name,
+                Accent = useCustom and customAccent or base.Accent,
+                Dialog = base.Dialog,
+                Outline = useCustom and customAccent or base.Outline,
+                Text = base.Text,
+                Placeholder = base.Placeholder,
+                Background = base.Background,
+                Button = base.Button,
+                Icon = useCustom and customAccent or base.Icon,
+            })
+        end
+    end)
+end
+registerThemesWithAccent(nil)
+
+-- [2] جدول الحالة الموحد
+local State = {
+    scriptAlive = true,
+    isInitializingUI = true,
+    activeConnections = {},
+    saveGeneration = 0,
+
+    -- المظهر والإعدادات (Christmas و Fall فقط)
+    notificationsEnabled = false,
+    currentLogo = CHRISTMAS_LOGO,
+    currentTheme = "Christmas",
+    useCustomAccent = false,
+    selectedAccentColor = Color3.fromRGB(220, 30, 45),
+    savedFloatingPos = nil,
+
+    -- تبويب Automatic (القطف، التفضيل، البيع، الزراعة، الجرافة، التفقيس)
+    harvestSpeed = HARVEST_SPEED_FAST,
+    autoHarvestAllEnabled = false,
+    autoTakeSpecificEnabled = false,
+    selectedSpecificFruits = {},
+    customFruitName = "",
+    selectedTakeMutations = {},
+    harvestMinWeight = 0,
+
+    autoFavoriteEnabled = false,
+    autoFavoriteMutated = true,
+    autoFavoriteMinWeight = 25,
+    selectedFavoriteFruits = {},
+
+    autoSellOnFullEnabled = false,
+    autoSellIntervalEnabled = false,
+    autoSellIntervalSecs = 15,
+    lastIntervalSellTime = 0,
+
+    autoPlantEnabled = false,
+    selectedPlantFruits = {},
+    customPlantFruitName = "",
+    autoPlantMode = PLANT_MODE_UNDER_PLAYER,
+    autoPlantSpeed = PLANT_SPEED_MEDIUM,
+
+    autoShovelEnabled = false,
+    selectedShovelFruits = {},
+    customShovelFruitName = "",
+    selectedShovelMutations = {},
+    autoShovelCondition = SHOVEL_COND_HAS,
+    shovelMaxWeight = 0,
+
+    autoHatchEggsEnabled = false,
+
+    -- المتاجر
+    autoBuyShopSeedEnabled = false,
+    buyAllShopSeeds = false,
+    selectedShopSeeds = {},
+    autoBuyGearEnabled = false,
+    buyAllGear = false,
+    selectedGears = {},
+    autoBuyEggEnabled = false,
+    buyAllEggs = false,
+    selectedEggs = {},
+
+    -- الحدث و Mrs. Claus
+    christmasHarvestSpeed = HARVEST_SPEED_FAST,
+    autoMrsClausSubmitEnabled = false,
+    autoHarvestMrsClausFruit = true,
+    mrsClausRequiredFruit = "",
+    mrsClausRequiredKg = 0,
+    mrsClausRequiredMutation = "",
+    lastMrsClausSubmitTime = 0,
+    lastMissingFruitNotify = 0,
+    lastGardenSwitchHarvestTime = 0,
+    isSwitchingGarden = false,
+
+    autoSubmitEnabled = false,
+    autoTakeChristmasEnabled = false,
+    autoBuyEnabled = false,
+    buyAllSeeds = false,
+    selectedSeeds = {},
+    autoBuyJingleEnabled = false,
+    buyAllJingle = false,
+    selectedJingleItems = {},
+
+    -- الكاشف (ESP)
+    fruitEspEnabled = false,
+    fruitEspMutatedOnly = false,
+    fruitEspAllFarms = false,
+    fruitEspMaxDist = 350,
+    eggEspEnabled = false,
+    eggEspAllFarms = false,
+
+    -- اللاعب والأداء والسيرفر والديسكورد
+    antiAfkEnabled = false,
+    infJumpEnabled = false,
+    noclipEnabled = false,
+    walkSpeedValue = 16,
+    jumpPowerValue = 50,
+    fpsBoostEnabled = false,
+    hideOtherFarmsEnabled = false,
+    autoRejoinEnabled = false,
+    discordWebhookUrl = "",
+    discordWebhookEnabled = false,
+    webhookNotifyBuy = true,
+    webhookNotifyMutation = true,
+
+    -- متغيرات التشغيل الداخلي
+    pauseSubmitUntil = 0,
+    cachedCompleteLabel = nil,
+    lastScanTime = 0,
+    notifiedComplete = false,
+    isBackpackFull = false,
+    fullBackpackCount = 0,
+    notifiedBackpackFull = false,
+    lastBackpackFullNotice = 0,
+    isSellingInventory = false,
+    lastSellAttempt = 0,
+    isTeleportingServer = false,
+    savedLightingState = nil,
+    fpsBoostConn = nil,
+    hideFarmsConn = nil,
+}
+
+local UI = {
+    Window = nil,
+    floatingToggleGui = nil,
+    floatingToggleButton = nil,
+    floatingToggleStroke = nil,
+    floatingLogoImage = nil,
+    weatherLayerFrame = nil,
+    weatherRenderedMode = nil,
+    automaticStatusParagraph = nil,
+    mrsClausStatusParagraph = nil,
+    themeDropdown = nil,
+    hookedRewardInner = nil,
+    activeFruitEspMap = {},
+    activeEggEspMap = {},
+    favoritedToolsCache = setmetatable({}, { __mode = "k" }),
+}
+
+-- [3] دوال المساعدة الأساسية
+local function notifyUser(options)
+    if State.scriptAlive and State.notificationsEnabled then
+        pcall(function() WindUI:Notify(options) end)
+    end
+end
+
+local function trackConnection(conn)
+    if conn then table.insert(State.activeConnections, conn) end
+    return conn
+end
+
+local function getUiRoots()
+    local roots = {}
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then table.insert(roots, hui) end
+    end
+    table.insert(roots, CoreGui)
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then table.insert(roots, pg) end
+    return roots
+end
+
+local function destroyAnyLeftoverAsh3Gui()
+    for _, root in ipairs(getUiRoots()) do
+        pcall(function()
+            for _, gui in ipairs(root:GetChildren()) do
+                if gui:IsA("ScreenGui") then
+                    if gui.Name == "ASH3_LogoToggleGui" then
+                        gui:Destroy()
+                    else
+                        local t1, t2 = false, false
+                        for _, d in ipairs(gui:GetDescendants()) do
+                            if d:IsA("TextLabel") then
+                                if d.Text == "ASH₃" then t1 = true
+                                elseif d.Text == "Grow a Garden" then t2 = true end
+                            end
+                            if t1 and t2 then break end
+                        end
+                        if t1 and t2 then gui:Destroy() end
+                    end
+                end
+            end
+        end)
+    end
+end
+destroyAnyLeftoverAsh3Gui()
+
+local function prependSelectAll(list)
+    local out = { SELECT_ALL_LABEL }
+    for _, v in ipairs(list) do table.insert(out, v) end
+    return out
+end
+
+local function normalizeDropdownSelection(selected)
+    local arr, seen = {}, {}
+    if type(selected) == "table" then
+        for k, v in pairs(selected) do
+            local name = (type(k) == "number" and type(v) == "string") and v or ((type(k) == "string" and v == true) and k or nil)
+            if name and name ~= "" and not seen[name] then
+                seen[name] = true
+                table.insert(arr, name)
+            end
+        end
+    end
+    return arr, seen
+end
+
+local function normalizeSingleChoice(choice)
+    if type(choice) == "string" then return choice end
+    if type(choice) == "table" then
+        if type(choice[1]) == "string" then return choice[1] end
+        for k, v in pairs(choice) do
+            if type(k) == "string" and v == true then return k end
+        end
+    end
+    return nil
+end
+
+local function normalizeName(str)
+    return string.lower((str or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- [4] نظام الحفظ التلقائي (AutoSave JSON)
+local function buildAutoSavePayload()
+    return {
+        notificationsEnabled = State.notificationsEnabled,
+        currentTheme = State.currentTheme,
+        useCustomAccent = State.useCustomAccent,
+        accentColor = {
+            r = math.floor(State.selectedAccentColor.R * 255 + 0.5),
+            g = math.floor(State.selectedAccentColor.G * 255 + 0.5),
+            b = math.floor(State.selectedAccentColor.B * 255 + 0.5),
+        },
+        floatingPos = State.savedFloatingPos,
+        autoMrsClausSubmitEnabled = State.autoMrsClausSubmitEnabled,
+        autoHarvestMrsClausFruit = State.autoHarvestMrsClausFruit,
+        selectedSeeds = normalizeDropdownSelection(State.selectedSeeds),
+        autoBuyEnabled = State.autoBuyEnabled,
+        buyAllSeeds = State.buyAllSeeds,
+        christmasHarvestSpeed = State.christmasHarvestSpeed,
+        autoTakeChristmasEnabled = State.autoTakeChristmasEnabled,
+        selectedJingleItems = normalizeDropdownSelection(State.selectedJingleItems),
+        autoBuyJingleEnabled = State.autoBuyJingleEnabled,
+        buyAllJingle = State.buyAllJingle,
+        autoSubmitEnabled = State.autoSubmitEnabled,
+        harvestSpeed = State.harvestSpeed,
+        autoHarvestAllEnabled = State.autoHarvestAllEnabled,
+        selectedSpecificFruits = normalizeDropdownSelection(State.selectedSpecificFruits),
+        customFruitName = State.customFruitName,
+        selectedTakeMutations = normalizeDropdownSelection(State.selectedTakeMutations),
+        harvestMinWeight = State.harvestMinWeight,
+        autoTakeSpecificEnabled = State.autoTakeSpecificEnabled,
+        autoFavoriteEnabled = State.autoFavoriteEnabled,
+        autoFavoriteMutated = State.autoFavoriteMutated,
+        autoFavoriteMinWeight = State.autoFavoriteMinWeight,
+        selectedFavoriteFruits = normalizeDropdownSelection(State.selectedFavoriteFruits),
+        selectedPlantFruits = normalizeDropdownSelection(State.selectedPlantFruits),
+        customPlantFruitName = State.customPlantFruitName,
+        autoPlantMode = State.autoPlantMode,
+        autoPlantSpeed = State.autoPlantSpeed,
+        autoPlantEnabled = State.autoPlantEnabled,
+        selectedShovelFruits = normalizeDropdownSelection(State.selectedShovelFruits),
+        customShovelFruitName = State.customShovelFruitName,
+        selectedShovelMutations = normalizeDropdownSelection(State.selectedShovelMutations),
+        autoShovelCondition = State.autoShovelCondition,
+        shovelMaxWeight = State.shovelMaxWeight,
+        autoShovelEnabled = State.autoShovelEnabled,
+        autoHatchEggsEnabled = State.autoHatchEggsEnabled,
+        autoSellOnFullEnabled = State.autoSellOnFullEnabled,
+        autoSellIntervalEnabled = State.autoSellIntervalEnabled,
+        autoSellIntervalSecs = State.autoSellIntervalSecs,
+        selectedShopSeeds = normalizeDropdownSelection(State.selectedShopSeeds),
+        autoBuyShopSeedEnabled = State.autoBuyShopSeedEnabled,
+        buyAllShopSeeds = State.buyAllShopSeeds,
+        selectedGears = normalizeDropdownSelection(State.selectedGears),
+        autoBuyGearEnabled = State.autoBuyGearEnabled,
+        buyAllGear = State.buyAllGear,
+        selectedEggs = normalizeDropdownSelection(State.selectedEggs),
+        autoBuyEggEnabled = State.autoBuyEggEnabled,
+        buyAllEggs = State.buyAllEggs,
+        fruitEspEnabled = State.fruitEspEnabled,
+        fruitEspMutatedOnly = State.fruitEspMutatedOnly,
+        fruitEspAllFarms = State.fruitEspAllFarms,
+        fruitEspMaxDist = State.fruitEspMaxDist,
+        eggEspEnabled = State.eggEspEnabled,
+        eggEspAllFarms = State.eggEspAllFarms,
+        antiAfkEnabled = State.antiAfkEnabled,
+        infJumpEnabled = State.infJumpEnabled,
+        noclipEnabled = State.noclipEnabled,
+        walkSpeedValue = State.walkSpeedValue,
+        jumpPowerValue = State.jumpPowerValue,
+        fpsBoostEnabled = State.fpsBoostEnabled,
+        hideOtherFarmsEnabled = State.hideOtherFarmsEnabled,
+        autoRejoinEnabled = State.autoRejoinEnabled,
+        discordWebhookUrl = State.discordWebhookUrl,
+        discordWebhookEnabled = State.discordWebhookEnabled,
+        webhookNotifyBuy = State.webhookNotifyBuy,
+        webhookNotifyMutation = State.webhookNotifyMutation,
+    }
+end
+
+local function saveConfigNow()
+    if type(writefile) ~= "function" then return end
+    local ok, jsonStr = pcall(function() return HttpService:JSONEncode(buildAutoSavePayload()) end)
+    if not ok or type(jsonStr) ~= "string" then return end
+    local wrote = pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(AUTOSAVE_FOLDER) then
+            makefolder(AUTOSAVE_FOLDER)
+        end
+        writefile(AUTOSAVE_FILE, jsonStr)
+    end)
+    if not wrote then pcall(function() writefile(AUTOSAVE_FALLBACK_FILE, jsonStr) end) end
+end
+
+local function scheduleAutoSave()
+    if State.isInitializingUI or not State.scriptAlive then return end
+    State.saveGeneration = State.saveGeneration + 1
+    local gen = State.saveGeneration
+    task.delay(0.25, function()
+        if State.scriptAlive and gen == State.saveGeneration then saveConfigNow() end
+    end)
+end
+
+local function loadAutoSaveConfig()
+    if type(readfile) ~= "function" then return end
+    local raw = nil
+    for _, path in ipairs({ AUTOSAVE_FILE, AUTOSAVE_FALLBACK_FILE }) do
+        local ok, c = pcall(readfile, path)
+        if ok and type(c) == "string" and c ~= "" then raw = c break end
+    end
+    if not raw then return end
+    local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not ok or type(d) ~= "table" then return end
+
+    if type(d.notificationsEnabled) == "boolean" then State.notificationsEnabled = d.notificationsEnabled end
+    if d.currentTheme == "Christmas" or d.currentTheme == "Fall" then
+        State.currentTheme = d.currentTheme
+    else
+        State.currentTheme = "Christmas"
+    end
+    State.currentLogo = (State.currentTheme == "Fall") and FALL_LOGO or CHRISTMAS_LOGO
+
+    if type(d.useCustomAccent) == "boolean" then State.useCustomAccent = d.useCustomAccent end
+    if type(d.accentColor) == "table" and d.accentColor.r then
+        State.selectedAccentColor = Color3.fromRGB(
+            math.clamp(tonumber(d.accentColor.r) or 220, 0, 255),
+            math.clamp(tonumber(d.accentColor.g) or 30, 0, 255),
+            math.clamp(tonumber(d.accentColor.b) or 45, 0, 255)
+        )
+        if State.useCustomAccent then
+            registerThemesWithAccent(State.selectedAccentColor)
+        end
+    end
+    if type(d.floatingPos) == "table" and type(d.floatingPos.x) == "number" and type(d.floatingPos.y) == "number" then
+        State.savedFloatingPos = { x = d.floatingPos.x, y = d.floatingPos.y }
+    end
+    if type(d.autoMrsClausSubmitEnabled) == "boolean" then State.autoMrsClausSubmitEnabled = d.autoMrsClausSubmitEnabled end
+    if type(d.autoHarvestMrsClausFruit) == "boolean" then State.autoHarvestMrsClausFruit = d.autoHarvestMrsClausFruit end
+    if type(d.selectedSeeds) == "table" then State.selectedSeeds = normalizeDropdownSelection(d.selectedSeeds) end
+    if type(d.autoBuyEnabled) == "boolean" then State.autoBuyEnabled = d.autoBuyEnabled end
+    if type(d.buyAllSeeds) == "boolean" then State.buyAllSeeds = d.buyAllSeeds end
+    if type(d.christmasHarvestSpeed) == "string" and HARVEST_SPEED_PRESETS[d.christmasHarvestSpeed] then
+        State.christmasHarvestSpeed = d.christmasHarvestSpeed
+    end
+    if type(d.autoTakeChristmasEnabled) == "boolean" then State.autoTakeChristmasEnabled = d.autoTakeChristmasEnabled end
+    if type(d.selectedJingleItems) == "table" then State.selectedJingleItems = normalizeDropdownSelection(d.selectedJingleItems) end
+    if type(d.autoBuyJingleEnabled) == "boolean" then State.autoBuyJingleEnabled = d.autoBuyJingleEnabled end
+    if type(d.buyAllJingle) == "boolean" then State.buyAllJingle = d.buyAllJingle end
+    if type(d.autoSubmitEnabled) == "boolean" then State.autoSubmitEnabled = d.autoSubmitEnabled end
+    if type(d.harvestSpeed) == "string" and HARVEST_SPEED_PRESETS[d.harvestSpeed] then
+        State.harvestSpeed = d.harvestSpeed
+    end
+    if type(d.autoHarvestAllEnabled) == "boolean" then State.autoHarvestAllEnabled = d.autoHarvestAllEnabled end
+    if type(d.selectedSpecificFruits) == "table" then State.selectedSpecificFruits = normalizeDropdownSelection(d.selectedSpecificFruits) end
+    if type(d.customFruitName) == "string" then State.customFruitName = d.customFruitName end
+    if type(d.selectedTakeMutations) == "table" then State.selectedTakeMutations = normalizeDropdownSelection(d.selectedTakeMutations) end
+    if type(d.harvestMinWeight) == "number" then State.harvestMinWeight = math.clamp(d.harvestMinWeight, 0, 200) end
+    if type(d.autoTakeSpecificEnabled) == "boolean" then State.autoTakeSpecificEnabled = d.autoTakeSpecificEnabled end
+    if type(d.autoFavoriteEnabled) == "boolean" then State.autoFavoriteEnabled = d.autoFavoriteEnabled end
+    if type(d.autoFavoriteMutated) == "boolean" then State.autoFavoriteMutated = d.autoFavoriteMutated end
+    if type(d.autoFavoriteMinWeight) == "number" then State.autoFavoriteMinWeight = math.clamp(d.autoFavoriteMinWeight, 0, 200) end
+    if type(d.selectedFavoriteFruits) == "table" then State.selectedFavoriteFruits = normalizeDropdownSelection(d.selectedFavoriteFruits) end
+    if type(d.selectedPlantFruits) == "table" then State.selectedPlantFruits = normalizeDropdownSelection(d.selectedPlantFruits) end
+    if type(d.customPlantFruitName) == "string" then State.customPlantFruitName = d.customPlantFruitName end
+    if d.autoPlantMode == PLANT_MODE_UNDER_PLAYER or d.autoPlantMode == PLANT_MODE_RANDOM then State.autoPlantMode = d.autoPlantMode end
+    if type(d.autoPlantSpeed) == "string" and PLANT_SPEED_PRESETS[d.autoPlantSpeed] then State.autoPlantSpeed = d.autoPlantSpeed end
+    if type(d.autoPlantEnabled) == "boolean" then State.autoPlantEnabled = d.autoPlantEnabled end
+    if type(d.selectedShovelFruits) == "table" then State.selectedShovelFruits = normalizeDropdownSelection(d.selectedShovelFruits) end
+    if type(d.customShovelFruitName) == "string" then State.customShovelFruitName = d.customShovelFruitName end
+    if type(d.selectedShovelMutations) == "table" then State.selectedShovelMutations = normalizeDropdownSelection(d.selectedShovelMutations) end
+    if d.autoShovelCondition == SHOVEL_COND_HAS or d.autoShovelCondition == SHOVEL_COND_WITHOUT then State.autoShovelCondition = d.autoShovelCondition end
+    if type(d.shovelMaxWeight) == "number" then State.shovelMaxWeight = math.clamp(d.shovelMaxWeight, 0, 200) end
+    if type(d.autoShovelEnabled) == "boolean" then State.autoShovelEnabled = d.autoShovelEnabled end
+    if type(d.autoHatchEggsEnabled) == "boolean" then State.autoHatchEggsEnabled = d.autoHatchEggsEnabled end
+    if type(d.autoSellOnFullEnabled) == "boolean" then State.autoSellOnFullEnabled = d.autoSellOnFullEnabled end
+    if type(d.autoSellIntervalEnabled) == "boolean" then State.autoSellIntervalEnabled = d.autoSellIntervalEnabled end
+    if type(d.autoSellIntervalSecs) == "number" then State.autoSellIntervalSecs = math.clamp(d.autoSellIntervalSecs, 5, 120) end
+    if type(d.selectedShopSeeds) == "table" then State.selectedShopSeeds = normalizeDropdownSelection(d.selectedShopSeeds) end
+    if type(d.autoBuyShopSeedEnabled) == "boolean" then State.autoBuyShopSeedEnabled = d.autoBuyShopSeedEnabled end
+    if type(d.buyAllShopSeeds) == "boolean" then State.buyAllShopSeeds = d.buyAllShopSeeds end
+    if type(d.selectedGears) == "table" then State.selectedGears = normalizeDropdownSelection(d.selectedGears) end
+    if type(d.autoBuyGearEnabled) == "boolean" then State.autoBuyGearEnabled = d.autoBuyGearEnabled end
+    if type(d.buyAllGear) == "boolean" then State.buyAllGear = d.buyAllGear end
+    if type(d.selectedEggs) == "table" then State.selectedEggs = normalizeDropdownSelection(d.selectedEggs) end
+    if type(d.autoBuyEggEnabled) == "boolean" then State.autoBuyEggEnabled = d.autoBuyEggEnabled end
+    if type(d.buyAllEggs) == "boolean" then State.buyAllEggs = d.buyAllEggs end
+    if type(d.fruitEspEnabled) == "boolean" then State.fruitEspEnabled = d.fruitEspEnabled end
+    if type(d.fruitEspMutatedOnly) == "boolean" then State.fruitEspMutatedOnly = d.fruitEspMutatedOnly end
+    if type(d.fruitEspAllFarms) == "boolean" then State.fruitEspAllFarms = d.fruitEspAllFarms end
+    if type(d.fruitEspMaxDist) == "number" then State.fruitEspMaxDist = math.clamp(d.fruitEspMaxDist, 50, 1000) end
+    if type(d.eggEspEnabled) == "boolean" then State.eggEspEnabled = d.eggEspEnabled end
+    if type(d.eggEspAllFarms) == "boolean" then State.eggEspAllFarms = d.eggEspAllFarms end
+    if type(d.antiAfkEnabled) == "boolean" then State.antiAfkEnabled = d.antiAfkEnabled end
+    if type(d.infJumpEnabled) == "boolean" then State.infJumpEnabled = d.infJumpEnabled end
+    if type(d.noclipEnabled) == "boolean" then State.noclipEnabled = d.noclipEnabled end
+    if type(d.walkSpeedValue) == "number" then State.walkSpeedValue = math.clamp(d.walkSpeedValue, 16, 250) end
+    if type(d.jumpPowerValue) == "number" then State.jumpPowerValue = math.clamp(d.jumpPowerValue, 50, 300) end
+    if type(d.fpsBoostEnabled) == "boolean" then State.fpsBoostEnabled = d.fpsBoostEnabled end
+    if type(d.hideOtherFarmsEnabled) == "boolean" then State.hideOtherFarmsEnabled = d.hideOtherFarmsEnabled end
+    if type(d.autoRejoinEnabled) == "boolean" then State.autoRejoinEnabled = d.autoRejoinEnabled end
+    if type(d.discordWebhookUrl) == "string" then State.discordWebhookUrl = d.discordWebhookUrl end
+    if type(d.discordWebhookEnabled) == "boolean" then State.discordWebhookEnabled = d.discordWebhookEnabled end
+    if type(d.webhookNotifyBuy) == "boolean" then State.webhookNotifyBuy = d.webhookNotifyBuy end
+    if type(d.webhookNotifyMutation) == "boolean" then State.webhookNotifyMutation = d.webhookNotifyMutation end
+end
+loadAutoSaveConfig()
+
+-- [5] الريموتات الآمنة وقواعد البيانات الديناميكية
+local function getGameEvents()
+    return ReplicatedStorage:FindFirstChild("GameEvents")
+end
+
+local function fireGameRemote(remoteName, ...)
+    local ge = getGameEvents()
+    local rem = ge and ge:FindFirstChild(remoteName)
+    if rem then
+        local args = { ... }
+        pcall(function() rem:FireServer(table.unpack(args)) end)
+        return true
+    end
+    return false
+end
+
+local function getCollectRemote()
+    local ge = getGameEvents()
+    local crops = ge and ge:FindFirstChild("Crops")
+    return crops and crops:FindFirstChild("Collect")
+end
+
+local function switchToNormalGarden()
+    local ge = getGameEvents()
+    local easterFolder = ge and ge:FindFirstChild("EasterEvent")
+    local loadNormal = easterFolder and easterFolder:FindFirstChild("LoadNormalGardenRE")
+    if loadNormal then pcall(function() loadNormal:FireServer() end) return true end
+    return false
+end
+
+local function switchToChristmasGarden()
+    local ge = getGameEvents()
+    local easterFolder = ge and ge:FindFirstChild("EasterEvent")
+    local loadSpecial = easterFolder and easterFolder:FindFirstChild("LoadSpecialGardenRE")
+    if loadSpecial then pcall(function() loadSpecial:FireServer("CHRISTMAS_2026") end) return true end
+    return false
+end
+
+local function fireMrsClausSubmitRemote()
+    local ge = getGameEvents()
+    local eventsFolder = ge and ge:FindFirstChild("Events")
+    local xmasEvent = eventsFolder and eventsFolder:FindFirstChild("Christmas2026Event")
+    local naughtyOrNice = xmasEvent and xmasEvent:FindFirstChild("NaughtyOrNice")
+    local submitRemote = naughtyOrNice and naughtyOrNice:FindFirstChild("Submit")
+    if submitRemote then
+        pcall(function() submitRemote:FireServer({ ["Token"] = 7, ["Mode"] = "Held" }) end)
+        return true
+    end
+    return false
+end
+
+local Lists = {
+    ChristmasSeeds = {
+        "Festive Festive Carrot", "Festive Santa's Boot", "Festive Merry Mistletoe",
+        "Festive Pinepuff", "Festive Cocoa Bush", "Festive Peppermint Stick",
+        "Festive Jinglepine", "Festive Frostspice", "Festive Amrillyllas",
+        "Festive Nutcracker Grove", "Festive North Star",
+    },
+    ExtraChristmasFruits = {
+        "Festive Carrot", "Santa's Boot", "Merry Mistletoe", "Pinepuff", "Cocoa Bush",
+        "Peppermint Stick", "Jinglepine", "Frostspice", "Amrillyllas", "Nutcracker Grove",
+        "North Star", "Holly Blossom", "Holly Berry", "Peppermint Delight", "Peppermint Pop",
+        "Everfrost Antler", "Little Helper Hat", "Candy Cane", "Gingerbread", "Snowberry",
+        "Frostberry", "Winterberry",
+    },
+    ShopSeeds = {
+        "Carrot", "Strawberry", "Blueberry", "Orange Tulip", "Buttercup", "Tomato", "Corn",
+        "Daffodil", "Watermelon", "Pumpkin", "Apple", "Bamboo", "Coconut", "Cactus",
+        "Dragon Fruit", "Mango", "Grape", "Mushroom", "Pepper", "Cacao", "Sunflower",
+        "Beanstalk", "Ember Lily", "Sugar Apple", "Burning Bud", "Giant Pinecone",
+        "Elder Strawberry", "Romanesco", "Crimson Thorn", "Zebrazinkle", "Octobloom",
+        "Alien Apple", "Peppermint Delight", "Firework Fern", "Everfrost Antler", "Little Helper Hat",
+    },
+    AllHistoricalGameFruits = {
+        "Potato", "Onion", "Raspberry", "Banana", "Peach", "Pineapple", "Papaya", "Lemon",
+        "Pear", "Kiwi", "Loquat", "Feijoa", "Persimmon", "Nectarine", "Cranberry", "Durian",
+        "Eggplant", "Avocado", "Cantaloupe", "Green Apple", "Cauliflower", "Bell Pepper",
+        "Prickly Pear", "Pitcher Plant", "Rafflesia", "Starfruit", "Star Fruit", "Dragon Pepper",
+        "Hive Fruit", "Honeysuckle", "Bee Balm", "Dandelion", "Lumira", "Suncoil", "Nectarshade",
+        "Manuka Flower", "Lavender", "Foxglove", "Lilac", "Pink Lily", "Purple Dahlia", "Rose",
+        "Succulent", "Crocus", "Delphinium", "Lily of the Valley", "Traveler's Fruit", "Guanabana",
+        "Rosy Delight", "Elephant Ears", "Elephant Ear", "Parasol Flower", "Wild Carrot", "Aloe Vera",
+        "Peace Lily", "Firework Flower", "Liberty Lily", "Bone Blossom", "Boneboo", "Fossilight",
+        "Firefly Fern", "Horned Dinoshroom", "Amber Spine", "Grand Volcania", "Horsetail",
+        "Lingonberry", "Stonebite", "Paradise Petal", "Candy Blossom", "Elder Candy Blossom",
+        "Cherry Blossom", "Moon Blossom", "Moon Mango", "Moon Melon", "Moonflower", "Moonglow",
+        "Nightshade", "Glowshroom", "Gloomshroom", "Mint", "Blood Banana", "Blood Kiwi",
+        "Celestiberry", "Soul Fruit", "Cursed Fruit", "Lotus", "Venus Fly Trap", "Passionfruit",
+        "Chocolate Carrot", "Candy Sunflower", "Easter Egg", "Red Lollipop", "Blue Lollipop",
+        "Eggfruit", "Tranquil Bloom", "Maple Apple", "Spiked Mango", "Enkaku", "Sakura Bush",
+        "Zenflare", "Soft Sunshine", "Serenity", "Taro Flower", "Monoblooma", "Hinomai", "Dezen",
+        "Lucky Bamboo", "Zen Rocks", "Banesberry", "Briar Rose", "Cyclamen", "Dusk Puff", "Firewell",
+        "Golden Peach", "Mandrake", "Mangrove", "Pyracantha", "Saskia", "Spiritflower", "Aurora Vines",
+        "Emerald Bud", "Blooming Cactus", "Brussels Sprout", "Ackee", "Aurum Spire", "Autumn Apple",
+        "Baobab", "Bat Berry", "Bountiful Pumpkin", "Brambleberry", "Canary Melon", "Chestnut",
+        "Citrisol", "Cocomango", "Egg Melon", "Everafter Glowstalk", "Evo Apple", "Evo Blueberry",
+        "Evo Pumpkin", "Faestar", "Fall Pineapple", "Franken Squash", "Gaze Berry", "Grimwood Gourd",
+        "Harvest Melon", "Jack O Lantern", "Jungle Kiwano", "King Palm", "Lullaberry", "Pearl Pod",
+        "Pumpkin Lantern", "Rotten Apple", "Sapberry", "Scaraberry Shrub", "Thistleberry", "Twist Berry",
+        "Webberry", "Four Leaf Clover", "Golden Goose", "Copper Leaf", "Mistletoe", "Butternut Squash",
+        "Cyber Rose", "Eclipse Fruit", "Omniblossom", "Peacock Tail", "Cherry", "Tomb Lily",
+    },
+    BaseGameMutations = {
+        NO_MUTATION_LABEL,
+        "Silver", "Gold", "Rainbow", "Diamond",
+        "Wet", "Chilled", "Frozen", "Shocked", "Windstruck", "Twisted", "Cloudtouched", "Drenched",
+        "Sandy", "Clay", "Ceramic", "Sundried", "Burnt", "Cooked", "Molten", "Subzero", "Static",
+        "Tempestuous", "Blazing", "Cracked", "Moonlit", "Bloodlit", "Celestial", "Meteoric",
+        "Heavenly", "Starstruck", "Aurora", "Eclipse", "Voidtouched", "Galactic", "Alienlike",
+        "Cosmic", "Astral", "Luminous", "Glimmering", "Graceful", "Pollinated", "HoneyGlazed",
+        "Verdant", "Paradisal", "Amber", "OldAmber", "AncientAmber", "Tranquil", "Corrupted",
+        "Radioactive", "Infected", "Zombified", "Disco", "Friendbound", "Brainrot", "Foxfire",
+        "Chakra", "HarmonisedChakra", "Spooky", "Ghostly", "Vamp", "Witchbrew", "Batty",
+        "Festive", "Snowy", "Frostbitten", "Ornamented", "Jolly", "Giftwrapped", "Peppermint",
+        "Gingerbread", "NorthPole", "Hieroglyphic", "Nightmare", "Venom", "Everchanted",
+        "Shiny", "Inverted", "Windy", "Ironskin", "Ascended",
+    },
+    JingleBellsItems = {
+        "Christmas Firework", "Festive Wrapped Seed Pack", "Ornament Sprinkler", "Puffin",
+        "Merry Lamp", "Wrapped Crate", "Bunch of Gifts", "Holly Eggnog", "Glacier Egg",
+        "Snow Leopard", "Christmas Spriggan", "Wreath Walkway", "Peppermint Fence",
+        "Christmas Sprinkler", "Gingerbread Stall",
+    },
+    GearItems = {
+        "Watering Can", "Trowel", "Recall Wrench", "Basic Sprinkler", "Advanced Sprinkler",
+        "Medium Toy", "Pet Name Reroller", "Pet Lead", "Medium Treat", "Godly Sprinkler",
+        "Master Sprinkler", "Grandmaster Sprinkler", "Magnifying Glass", "Cleaning Spray",
+        "Cleansing Pet Shard", "Favorite Tool", "Harvest Tool", "Friendship Pot",
+        "Levelup Lollipop", "Trading Ticket",
+    },
+    PetEggs = {
+        "Common Egg", "Uncommon Egg", "Rare Egg", "Legendary Egg", "Mythical Egg", "Bug Egg", "Jungle Egg",
+    },
+    AllFruits = {},
+    AllMutations = {},
+    ChristmasFruitSet = {},
+}
+
+local NonMutationKeys = {
+    ["done"] = true, ["ready"] = true, ["canharvest"] = true, ["harvestable"] = true,
+    ["ripe"] = true, ["picked"] = true, ["favorited"] = true, ["isfavorited"] = true,
+    ["planted"] = true, ["inspected"] = true, ["collected"] = true, ["locked"] = true,
+    ["hasfruit"] = true, ["growing"] = true, ["anchored"] = true, ["cancollide"] = true,
+    ["selected"] = true, ["highlighted"] = true, ["weight"] = true, ["mass"] = true,
+    ["scale"] = true, ["age"] = true, ["seed"] = true, ["variant"] = true,
+    ["mutation"] = true, ["mutations"] = true, ["itemname"] = true, ["fruitname"] = true,
+}
+
+local function appendUniqueFromShopGui(targetList, shopTitleKeyword)
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not playerGui then return end
+    local seen = {}
+    for _, v in ipairs(targetList) do seen[string.lower(v)] = true end
+    local ignoredTexts = {
+        ["no stock"] = true, ["common"] = true, ["uncommon"] = true, ["rare"] = true,
+        ["legendary"] = true, ["mythical"] = true, ["divine"] = true, ["prismatic"] = true,
+        ["transcendent"] = true, ["buy"] = true, ["gift"] = true, ["robux"] = true,
+    }
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") then
+            local hasShopTitle = false
+            for _, lbl in ipairs(gui:GetDescendants()) do
+                if lbl:IsA("TextLabel") and string.find(string.lower(lbl.Text or ""), shopTitleKeyword, 1, true) then
+                    hasShopTitle = true
+                    break
+                end
+            end
+            if hasShopTitle then
+                for _, sf in ipairs(gui:GetDescendants()) do
+                    if sf:IsA("ScrollingFrame") then
+                        for _, child in ipairs(sf:GetChildren()) do
+                            if child:IsA("Frame") or child:IsA("ImageButton") or child:IsA("TextButton") then
+                                local itemName = child.Name
+                                local lowerItem = string.lower(itemName or "")
+                                if type(itemName) == "string" and itemName ~= ""
+                                    and not string.find(lowerItem, "uilist", 1, true)
+                                    and not string.find(lowerItem, "uipadding", 1, true)
+                                    and not string.find(lowerItem, "template", 1, true)
+                                    and not ignoredTexts[lowerItem]
+                                then
+                                    if not seen[lowerItem] then
+                                        seen[lowerItem] = true
+                                        table.insert(targetList, itemName)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+appendUniqueFromShopGui(Lists.ChristmasSeeds, "christmas seeds")
+appendUniqueFromShopGui(Lists.JingleBellsItems, "jingle bells")
+
+do
+    local seen = {}
+    local function addFruitName(name)
+        if type(name) ~= "string" then return end
+        local clean = name:gsub("%b[]", ""):gsub("%s*[xX]%d+%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" or clean == SELECT_ALL_LABEL then return end
+        local lower = string.lower(clean)
+        if string.find(lower, "sprinkler", 1, true) or string.find(lower, "crate", 1, true)
+            or string.find(lower, "egg", 1, true) or string.find(lower, "fence", 1, true)
+            or string.find(lower, "lamp", 1, true) or string.find(lower, "stall", 1, true)
+            or string.find(lower, "walkway", 1, true) or string.find(lower, "trowel", 1, true)
+            or string.find(lower, "wrench", 1, true) or string.find(lower, "can", 1, true)
+            or string.find(lower, "ticket", 1, true) or string.find(lower, "lollipop", 1, true)
+            or string.find(lower, "shard", 1, true) or string.find(lower, "spray", 1, true)
+            or string.find(lower, "tool", 1, true) or string.find(lower, "pot", 1, true)
+            or string.find(lower, "lead", 1, true) or string.find(lower, "toy", 1, true)
+            or string.find(lower, "treat", 1, true) or string.find(lower, "firework", 1, true)
+            or string.find(lower, "pack", 1, true) or string.find(lower, "shovel", 1, true)
+        then
+            if lower ~= "easter egg" and lower ~= "firework fern" and lower ~= "firework flower" then
+                return
+            end
+        end
+        clean = clean:gsub("%s+[Ss]eed$", "")
+        lower = string.lower(clean)
+        if clean ~= "" and not seen[lower] then
+            seen[lower] = true
+            table.insert(Lists.AllFruits, clean)
+        end
+    end
+
+    for _, name in ipairs(Lists.ShopSeeds) do addFruitName(name) end
+    for _, name in ipairs(Lists.ChristmasSeeds) do addFruitName(name) end
+    for _, name in ipairs(Lists.ExtraChristmasFruits) do addFruitName(name) end
+    for _, name in ipairs(Lists.AllHistoricalGameFruits) do addFruitName(name) end
+
+    pcall(function()
+        for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+            local pName = obj.Parent and string.lower(obj.Parent.Name) or ""
+            if string.find(pName, "crop", 1, true) or string.find(pName, "seed", 1, true)
+                or string.find(pName, "plant", 1, true) or string.find(pName, "fruit", 1, true)
+            then
+                if obj:IsA("Model") or obj:IsA("Folder") or obj:IsA("Tool") or obj:IsA("ModuleScript") then
+                    local ln = string.lower(obj.Name)
+                    if not string.find(ln, "script", 1, true) and not string.find(ln, "data", 1, true)
+                        and not string.find(ln, "controller", 1, true) and not string.find(ln, "handler", 1, true)
+                    then
+                        addFruitName(obj.Name)
+                    end
+                end
+            end
+        end
+    end)
+
+    local farmFolder = workspace:FindFirstChild("Farm")
+    if farmFolder then
+        for _, farm in ipairs(farmFolder:GetChildren()) do
+            local imp = farm:FindFirstChild("Important")
+            local plants = imp and imp:FindFirstChild("Plants_Physical")
+            if plants then
+                for _, plant in ipairs(plants:GetChildren()) do addFruitName(plant.Name) end
+            end
+        end
+    end
+
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then
+        for _, item in ipairs(bp:GetChildren()) do
+            if item:IsA("Tool") and string.find(string.lower(item.Name), "seed", 1, true) then
+                addFruitName(item.Name)
+            end
+        end
+    end
+end
+
+do
+    local seen = {}
+    local function addMutationName(name)
+        if type(name) ~= "string" then return end
+        local clean = name:gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" or clean == SELECT_ALL_LABEL then return end
+        local lower = string.lower(clean)
+        if lower == "normal" or lower == "none" or NonMutationKeys[lower] then return end
+        if not seen[lower] then
+            seen[lower] = true
+            table.insert(Lists.AllMutations, clean)
+        end
+    end
+
+    for _, mut in ipairs(Lists.BaseGameMutations) do addMutationName(mut) end
+
+    local farmFolder = workspace:FindFirstChild("Farm")
+    if farmFolder then
+        for _, farm in ipairs(farmFolder:GetChildren()) do
+            local imp = farm:FindFirstChild("Important")
+            local plants = imp and imp:FindFirstChild("Plants_Physical")
+            if plants then
+                for _, plant in ipairs(plants:GetChildren()) do
+                    local fruitsFolder = plant:FindFirstChild("Fruits")
+                    for _, fruit in ipairs(fruitsFolder and fruitsFolder:GetChildren() or { plant }) do
+                        local variantObj = fruit:FindFirstChild("Variant")
+                        if variantObj and variantObj:IsA("StringValue") then addMutationName(variantObj.Value) end
+                        for attrKey, attrVal in pairs(fruit:GetAttributes()) do
+                            if attrVal == true then addMutationName(attrKey)
+                            elseif (attrKey == "Variant" or attrKey == "Mutation") and type(attrVal) == "string" then addMutationName(attrVal) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+for _, n in ipairs(Lists.ChristmasSeeds) do Lists.ChristmasFruitSet[normalizeName(n)] = true end
+for _, n in ipairs(Lists.ExtraChristmasFruits) do Lists.ChristmasFruitSet[normalizeName(n)] = true end
+
+-- [6] الشعار والزر العائم وطبقة الخلفية المتحركة (أوراق قيقب خريفية + ثلج الكريسميس)
+local function isLogoAsset(img)
+    return img == CHRISTMAS_LOGO or img == FALL_LOGO
+end
+
+local function styleAndResizeLogo(obj)
+    if not State.scriptAlive or not obj or not (obj:IsA("ImageLabel") or obj:IsA("ImageButton")) then return end
+    if obj == UI.floatingLogoImage or obj == UI.floatingToggleButton or not isLogoAsset(obj.Image) then return end
+    if obj.Image ~= State.currentLogo then obj.Image = State.currentLogo end
+    obj.ScaleType = Enum.ScaleType.Fit
+    obj.Size = UDim2.fromOffset(38, 38)
+    local parent = obj.Parent
+    if parent and parent:IsA("GuiObject") and parent.AbsoluteSize.X > 0 and parent.AbsoluteSize.X < 42 then
+        parent.Size = UDim2.new(0, 42, parent.Size.Y.Scale, math.max(parent.Size.Y.Offset, 42))
+    end
+end
+
+local function refreshAllLogos()
+    if UI.floatingLogoImage and UI.floatingLogoImage.Parent then UI.floatingLogoImage.Image = State.currentLogo end
+    if UI.floatingToggleButton and UI.floatingToggleStroke then
+        if State.useCustomAccent then
+            UI.floatingToggleButton.BackgroundColor3 = (State.currentTheme == "Fall") and Color3.fromRGB(36, 20, 10) or Color3.fromRGB(32, 12, 18)
+            UI.floatingToggleStroke.Color = State.selectedAccentColor
+        elseif State.currentTheme == "Fall" then
+            UI.floatingToggleButton.BackgroundColor3 = Color3.fromRGB(36, 20, 10)
+            UI.floatingToggleStroke.Color = Color3.fromRGB(235, 115, 30)
+        else
+            UI.floatingToggleButton.BackgroundColor3 = Color3.fromRGB(32, 12, 18)
+            UI.floatingToggleStroke.Color = Color3.fromRGB(225, 35, 50)
+        end
+    end
+    for _, root in ipairs(getUiRoots()) do
+        pcall(function()
+            for _, desc in ipairs(root:GetDescendants()) do styleAndResizeLogo(desc) end
+        end)
+    end
+end
+
+local function watchLogoElement(obj)
+    if not State.scriptAlive then return end
+    if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+        styleAndResizeLogo(obj)
+        trackConnection(obj:GetPropertyChangedSignal("Image"):Connect(function()
+            if State.scriptAlive and isLogoAsset(obj.Image) then styleAndResizeLogo(obj) end
+        end))
+    end
+end
+
+for _, root in ipairs(getUiRoots()) do
+    pcall(function() trackConnection(root.DescendantAdded:Connect(watchLogoElement)) end)
+end
+
+local function getMainWindowFrame()
+    if UI.Window and type(UI.Window) == "table" and UI.Window.UIElements and UI.Window.UIElements.Main then
+        return UI.Window.UIElements.Main
+    end
+    for _, root in ipairs(getUiRoots()) do
+        local found = nil
+        pcall(function()
+            for _, desc in ipairs(root:GetDescendants()) do
+                if desc:IsA("TextLabel") and desc.Text == "ASH₃" then
+                    local curr = desc.Parent
+                    while curr and curr ~= root do
+                        if (curr:IsA("Frame") or curr:IsA("CanvasGroup")) and curr.AbsoluteSize.X >= 360 and curr.AbsoluteSize.Y >= 240 then
+                            found = curr
+                        end
+                        curr = curr.Parent
+                    end
+                    if found then break end
+                end
+            end
+        end)
+        if found then return found end
+    end
+    return nil
+end
+
+local AUTUMN_LEAF_PALETTE = {
+    { main = Color3.fromRGB(232, 104, 24), tip = Color3.fromRGB(172, 46, 14), stem = Color3.fromRGB(115, 34, 10) },
+    { main = Color3.fromRGB(246, 172, 42), tip = Color3.fromRGB(208, 112, 20), stem = Color3.fromRGB(142, 72, 12) },
+    { main = Color3.fromRGB(206, 54, 34),  tip = Color3.fromRGB(136, 22, 16), stem = Color3.fromRGB(94, 18, 12)  },
+    { main = Color3.fromRGB(222, 132, 36), tip = Color3.fromRGB(158, 74, 18), stem = Color3.fromRGB(108, 48, 12) },
+    { main = Color3.fromRGB(186, 80, 26),  tip = Color3.fromRGB(122, 42, 14), stem = Color3.fromRGB(84, 30, 10)  },
+}
+
+local function prepareWindowLayersForWeather(mainFrame, bgLayer)
+    if not mainFrame then return end
+    mainFrame.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    for _, child in ipairs(mainFrame:GetChildren()) do
+        if child ~= bgLayer and child:IsA("GuiObject") then
+            local hasInteractiveOrText = false
+            for _, d in ipairs(child:GetDescendants()) do
+                if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") or d:IsA("ScrollingFrame") then
+                    hasInteractiveOrText = true
+                    break
+                end
+            end
+            if hasInteractiveOrText then
+                child.ZIndex = math.max(child.ZIndex, 5)
+                if child:IsA("Frame") and child.BackgroundTransparency < 0.16 then
+                    child.BackgroundTransparency = 0.18
+                end
+                for _, sub in ipairs(child:GetChildren()) do
+                    if sub:IsA("Frame") and sub.AbsoluteSize.X >= (mainFrame.AbsoluteSize.X * 0.55) and sub.AbsoluteSize.Y >= (mainFrame.AbsoluteSize.Y * 0.65) then
+                        if sub.BackgroundTransparency < 0.22 then
+                            sub.BackgroundTransparency = 0.24
+                        end
+                    end
+                end
+            else
+                child.ZIndex = 1
+            end
+        end
+    end
+end
+
+local function createMapleLeafElement(parent, palette, sizePx, transparency)
+    local holder = Instance.new("Frame")
+    holder.Name = "AutumnMapleLeaf"
+    holder.Size = UDim2.fromOffset(sizePx, sizePx)
+    holder.AnchorPoint = Vector2.new(0.5, 0.5)
+    holder.BackgroundTransparency = 1
+    holder.BorderSizePixel = 0
+    holder.Active = false
+    holder.ZIndex = 3
+    holder.Parent = parent
+
+    local function makeLobe(wScale, hScale, posX, posY, rotDeg)
+        local lobe = Instance.new("Frame")
+        lobe.Size = UDim2.fromScale(wScale, hScale)
+        lobe.AnchorPoint = Vector2.new(0.5, 0.5)
+        lobe.Position = UDim2.fromScale(posX, posY)
+        lobe.Rotation = rotDeg
+        lobe.BackgroundColor3 = palette.main
+        lobe.BackgroundTransparency = transparency
+        lobe.BorderSizePixel = 0
+        lobe.Active = false
+        lobe.ZIndex = 3
+        lobe.Parent = holder
+
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0.75, 0)
+        c.Parent = lobe
+
+        local g = Instance.new("UIGradient")
+        g.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, palette.main),
+            ColorSequenceKeypoint.new(1, palette.tip),
+        })
+        g.Rotation = 45
+        g.Parent = lobe
+    end
+
+    makeLobe(0.42, 0.72, 0.50, 0.42, 0)
+    makeLobe(0.36, 0.62, 0.28, 0.52, -42)
+    makeLobe(0.36, 0.62, 0.72, 0.52, 42)
+
+    local stem = Instance.new("Frame")
+    stem.Size = UDim2.new(0, 1, 0.28, 0)
+    stem.AnchorPoint = Vector2.new(0.5, 0)
+    stem.Position = UDim2.fromScale(0.50, 0.72)
+    stem.BackgroundColor3 = palette.stem
+    stem.BackgroundTransparency = math.min(0.85, transparency + 0.12)
+    stem.BorderSizePixel = 0
+    stem.Active = false
+    stem.ZIndex = 3
+    stem.Parent = holder
+
+    return holder
+end
+
+local function setupBackgroundWeatherEffect()
+    local mainFrame = getMainWindowFrame()
+    if not mainFrame or not State.scriptAlive then return end
+
+    local activeMode = (State.currentTheme == "Fall") and "Fall" or "Christmas"
+
+    if UI.weatherLayerFrame and UI.weatherLayerFrame.Parent and UI.weatherRenderedMode == activeMode then
+        UI.weatherLayerFrame.Visible = true
+        prepareWindowLayersForWeather(mainFrame, UI.weatherLayerFrame)
+        return
+    end
+
+    if UI.weatherLayerFrame then
+        pcall(function() UI.weatherLayerFrame:Destroy() end)
+        UI.weatherLayerFrame = nil
+    end
+    UI.weatherRenderedMode = activeMode
+
+    local layer = Instance.new("Frame")
+    layer.Name = "ASH3_WeatherBackground"
+    layer.Size = UDim2.fromScale(1, 1)
+    layer.BackgroundTransparency = 1
+    layer.BorderSizePixel = 0
+    layer.ClipsDescendants = true
+    layer.Active = false
+    layer.ZIndex = 3
+    layer.Visible = true
+    layer.Parent = mainFrame
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 14)
+    corner.Parent = layer
+
+    prepareWindowLayersForWeather(mainFrame, layer)
+    trackConnection(mainFrame.ChildAdded:Connect(function(newChild)
+        if State.scriptAlive and newChild ~= layer and newChild:IsA("GuiObject") then
+            task.defer(function()
+                if newChild.Parent == mainFrame then
+                    prepareWindowLayersForWeather(mainFrame, layer)
+                end
+            end)
+        end
+    end))
+
+    UI.weatherLayerFrame = layer
+    local particles = {}
+
+    if activeMode == "Fall" then
+        for i = 1, 30 do
+            local palette = AUTUMN_LEAF_PALETTE[(i % #AUTUMN_LEAF_PALETTE) + 1]
+            local sizePx = math.random(13, 19)
+            local trans = math.random(24, 44) / 100
+            local leafHolder = createMapleLeafElement(layer, palette, sizePx, trans)
+
+            local sx, sy = math.random(), math.random()
+            local startRot = math.random(0, 359)
+            leafHolder.Rotation = startRot
+            leafHolder.Position = UDim2.fromScale(sx, sy)
+
+            table.insert(particles, {
+                ui = leafHolder,
+                x = sx,
+                y = sy,
+                speed = math.random(8, 16) / 100,
+                swayAmp = math.random(20, 46) / 1000,
+                swayFreq = math.random(10, 22) / 10,
+                rot = startRot,
+                rotSpeed = (math.random(0, 1) == 1 and 1 or -1) * math.random(35, 90),
+                phase = math.random() * math.pi * 2,
+            })
+        end
+    else
+        for i = 1, 36 do
+            local sz = math.random(3, 6)
+            local flake = Instance.new("Frame")
+            flake.Name = "SnowFlake"
+            flake.Size = UDim2.fromOffset(sz, sz)
+            flake.BackgroundColor3 = (i % 3 == 0) and Color3.fromRGB(215, 240, 255) or Color3.fromRGB(255, 255, 255)
+            flake.BackgroundTransparency = math.random(22, 55) / 100
+            flake.BorderSizePixel = 0
+            flake.Active = false
+            flake.ZIndex = 3
+            local fc = Instance.new("UICorner")
+            fc.CornerRadius = UDim.new(1, 0)
+            fc.Parent = flake
+            local sx, sy = math.random(), math.random()
+            flake.Position = UDim2.fromScale(sx, sy)
+            flake.Parent = layer
+            table.insert(particles, {
+                ui = flake,
+                x = sx,
+                y = sy,
+                speed = math.random(9, 22) / 100,
+                swayAmp = math.random(8, 24) / 1000,
+                swayFreq = math.random(12, 28) / 10,
+                rot = 0,
+                rotSpeed = 0,
+                phase = math.random() * math.pi * 2,
+            })
+        end
+    end
+
+    local elapsed = 0
+    trackConnection(RunService.RenderStepped:Connect(function(dt)
+        if not State.scriptAlive or not layer.Parent or not layer.Visible or not mainFrame.Visible then return end
+        elapsed = elapsed + dt
+        for _, p in ipairs(particles) do
+            p.y = p.y + p.speed * dt
+            if p.y > 1.06 then
+                p.y = -0.06
+                p.x = math.random()
+            end
+            local flutter = math.sin(elapsed * p.swayFreq + p.phase)
+            p.ui.Position = UDim2.fromScale(p.x + flutter * p.swayAmp, p.y)
+            if p.rotSpeed ~= 0 then
+                p.rot = (p.rot + p.rotSpeed * dt) % 360
+                p.ui.Rotation = p.rot + (flutter * 16)
+            end
+        end
+    end))
+end
+
+local function toggleMainMenu()
+    local mainFrame = getMainWindowFrame()
+    if UI.Window and type(UI.Window.Toggle) == "function" then
+        local beforeVis = mainFrame and mainFrame.Visible
+        pcall(function() UI.Window:Toggle() end)
+        task.defer(function()
+            if mainFrame and beforeVis ~= nil and mainFrame.Visible == beforeVis then
+                mainFrame.Visible = not beforeVis
+            end
+        end)
+    elseif mainFrame then
+        mainFrame.Visible = not mainFrame.Visible
+    end
+end
+
+local function createFloatingLogoToggle()
+    local targetParent = CoreGui
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then targetParent = hui end
+    end
+    local old = targetParent:FindFirstChild("ASH3_LogoToggleGui")
+    if old then pcall(function() old:Destroy() end) end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "ASH3_LogoToggleGui"
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.DisplayOrder = 999999
+    gui.Parent = targetParent
+    UI.floatingToggleGui = gui
+
+    local btn = Instance.new("ImageButton")
+    btn.Name = "ASH3_ToggleButton"
+    btn.Size = UDim2.fromOffset(62, 62)
+    btn.Position = State.savedFloatingPos and UDim2.fromOffset(State.savedFloatingPos.x, State.savedFloatingPos.y) or UDim2.new(0.03, 0, 0.22, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(32, 12, 18)
+    btn.BackgroundTransparency = 0.1
+    btn.AutoButtonColor = false
+    btn.Active = true
+    btn.ZIndex = 10
+    btn.Parent = gui
+    UI.floatingToggleButton = btn
+
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(1, 0)
+    btnCorner.Parent = btn
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 2.5
+    stroke.Color = Color3.fromRGB(225, 35, 50)
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = btn
+    UI.floatingToggleStroke = stroke
+
+    local logoImg = Instance.new("ImageLabel")
+    logoImg.Name = "LogoImage"
+    logoImg.Size = UDim2.fromOffset(50, 50)
+    logoImg.AnchorPoint = Vector2.new(0.5, 0.5)
+    logoImg.Position = UDim2.fromScale(0.5, 0.5)
+    logoImg.BackgroundTransparency = 1
+    logoImg.Image = State.currentLogo
+    logoImg.ScaleType = Enum.ScaleType.Fit
+    logoImg.Active = false
+    logoImg.ZIndex = 11
+    logoImg.Parent = btn
+    UI.floatingLogoImage = logoImg
+
+    local logoCorner = Instance.new("UICorner")
+    logoCorner.CornerRadius = UDim.new(1, 0)
+    logoCorner.Parent = logoImg
+
+    local dragging, dragMoved = false, false
+    local dragInput, dragStartPos, startBtnPos = nil, nil, nil
+
+    trackConnection(btn.InputBegan:Connect(function(input)
+        if State.scriptAlive and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            dragging, dragMoved = true, false
+            dragInput, dragStartPos, startBtnPos = input, input.Position, btn.Position
+        end
+    end))
+    trackConnection(UserInputService.InputChanged:Connect(function(input)
+        if State.scriptAlive and dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStartPos
+            if delta.Magnitude > 8 then dragMoved = true end
+            if dragMoved then
+                local cam = workspace.CurrentCamera
+                local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+                local nx = math.clamp(startBtnPos.X.Offset + delta.X, 4, math.max(4, vp.X - btn.AbsoluteSize.X - 4))
+                local ny = math.clamp(startBtnPos.Y.Offset + delta.Y, 4, math.max(4, vp.Y - btn.AbsoluteSize.Y - 4))
+                btn.Position = UDim2.new(0, nx, 0, ny)
+                State.savedFloatingPos = { x = nx, y = ny }
+            end
+        end
+    end))
+    trackConnection(UserInputService.InputEnded:Connect(function(input)
+        if State.scriptAlive and dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            dragging, dragInput = false, nil
+            if dragMoved then scheduleAutoSave() else toggleMainMenu() end
+        end
+    end))
+end
+
+local function createSelectAllDropdown(tab, config)
+    local baseItems = config.BaseItems
+    local initialArr, initialSeen = normalizeDropdownSelection(config.InitialValue)
+    local holder = {
+        list = initialArr,
+        hadSelectAll = initialSeen[SELECT_ALL_LABEL] == true,
+        updating = false,
+        dropdown = nil,
+    }
+    if holder.hadSelectAll then
+        holder.list = prependSelectAll(baseItems)
+        if config.OnChanged then config.OnChanged(holder.list) end
+    end
+
+    holder.dropdown = tab:Dropdown({
+        Title = config.Title,
+        Desc = config.Desc,
+        Values = prependSelectAll(baseItems),
+        Value = holder.list,
+        Multi = true,
+        AllowNone = true,
+        SearchBarEnabled = config.SearchBarEnabled == true,
+        Callback = function(rawSelected)
+            if holder.updating or not State.scriptAlive then return end
+            local arr, seen = normalizeDropdownSelection(rawSelected)
+            local hasSelectAll = seen[SELECT_ALL_LABEL] == true
+
+            if hasSelectAll and not holder.hadSelectAll then
+                local allWithSelect = prependSelectAll(baseItems)
+                holder.list = allWithSelect
+                holder.hadSelectAll = true
+                if holder.dropdown and type(holder.dropdown.Select) == "function" then
+                    holder.updating = true
+                    pcall(function() holder.dropdown:Select(allWithSelect) end)
+                    holder.updating = false
+                end
+            elseif not hasSelectAll and holder.hadSelectAll then
+                holder.list = {}
+                holder.hadSelectAll = false
+                if holder.dropdown and type(holder.dropdown.Select) == "function" then
+                    holder.updating = true
+                    pcall(function() holder.dropdown:Select({}) end)
+                    holder.updating = false
+                end
+            elseif hasSelectAll and holder.hadSelectAll and #arr < (#baseItems + 1) then
+                local filtered = {}
+                for _, item in ipairs(arr) do if item ~= SELECT_ALL_LABEL then table.insert(filtered, item) end end
+                holder.list = filtered
+                holder.hadSelectAll = false
+                if holder.dropdown and type(holder.dropdown.Select) == "function" then
+                    holder.updating = true
+                    pcall(function() holder.dropdown:Select(filtered) end)
+                    holder.updating = false
+                end
+            else
+                local cleanList = {}
+                for _, item in ipairs(arr) do if item ~= SELECT_ALL_LABEL then table.insert(cleanList, item) end end
+                holder.list = cleanList
+                holder.hadSelectAll = false
+            end
+            if config.OnChanged then config.OnChanged(holder.list) end
+            scheduleAutoSave()
+        end,
+    })
+    return holder
+end
+
+-- [7] حركة اللاعب، Noclip، ديسكورد، السيرفر، وتحسين الأداء
+local function applySavedCharacterStats(char)
+    if not State.scriptAlive or not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+    if hum and State.scriptAlive then
+        hum.WalkSpeed = State.walkSpeedValue
+        hum.UseJumpPower = true
+        hum.JumpPower = State.jumpPowerValue
+    end
+end
+if LocalPlayer.Character then task.spawn(applySavedCharacterStats, LocalPlayer.Character) end
+trackConnection(LocalPlayer.CharacterAdded:Connect(applySavedCharacterStats))
+
+trackConnection(LocalPlayer.Idled:Connect(function()
+    if State.scriptAlive and State.antiAfkEnabled then
+        pcall(function() VirtualUser:CaptureController() VirtualUser:ClickButton2(Vector2.new()) end)
+    end
+end))
+
+trackConnection(UserInputService.JumpRequest:Connect(function()
+    if State.scriptAlive and State.infJumpEnabled then
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end))
+
+local wasNoclipActive = false
+trackConnection(RunService.Stepped:Connect(function()
+    if not State.scriptAlive then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    if State.noclipEnabled then
+        wasNoclipActive = true
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") and part.CanCollide then
+                part.CanCollide = false
+            end
+        end
+    elseif wasNoclipActive then
+        wasNoclipActive = false
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") and (part.Name == "HumanoidRootPart" or part.Name == "Torso" or part.Name == "UpperTorso" or part.Name == "LowerTorso" or part.Name == "Head") then
+                part.CanCollide = true
+            end
+        end
+    end
+end))
+
+local lastWebhookTimeByTag = {}
+local function sendDiscordWebhook(title, description, colorInt, tagKey, cooldownSecs)
+    if not State.scriptAlive then return false end
+    local url = (State.discordWebhookUrl or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if url == "" or not string.find(url, "discord", 1, true) then return false end
+    if tagKey and cooldownSecs and cooldownSecs > 0 then
+        local now = os.clock()
+        if lastWebhookTimeByTag[tagKey] and (now - lastWebhookTimeByTag[tagKey]) < cooldownSecs then return false end
+        lastWebhookTimeByTag[tagKey] = now
+    end
+    local reqFn = (type(request) == "function" and request)
+        or (type(http_request) == "function" and http_request)
+        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+        or (type(fluxus) == "table" and type(fluxus.request) == "function" and fluxus.request)
+    if not reqFn then return false end
+
+    local payload = {
+        username = "ASH₃ • Grow a Garden",
+        avatar_url = "https://www.roblox.com/headshot-thumbnail/image?userId=" .. tostring(LocalPlayer.UserId) .. "&width=150&height=150&format=png",
+        embeds = {{
+            title = title,
+            description = description,
+            color = colorInt or 14230322,
+            fields = {
+                { name = "اللاعب", value = LocalPlayer.DisplayName .. " (`@" .. LocalPlayer.Name .. "`)", inline = true },
+                { name = "الوقت", value = os.date("%H:%M:%S"), inline = true },
+            },
+            footer = { text = "ASH₃ Hub • Grow a Garden" },
+        }},
+    }
+    task.spawn(function()
+        pcall(function() reqFn({ Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = HttpService:JSONEncode(payload) }) end)
+    end)
+    return true
+end
+
+local function rejoinCurrentServer()
+    if State.isTeleportingServer then return end
+    State.isTeleportingServer = true
+    notifyUser({ Title = "ASH₃ - Rejoin", Content = "جاري إعادة الدخول إلى السيرفر...", Icon = "refresh-cw", Duration = 3 })
+    pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
+    task.delay(3.5, function()
+        if State.scriptAlive then pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end) State.isTeleportingServer = false end
+    end)
+end
+
+local function hopToAnotherServer(preferLowPlayers)
+    if State.isTeleportingServer then return end
+    State.isTeleportingServer = true
+    notifyUser({
+        Title = "ASH₃ - Server Hop",
+        Content = preferLowPlayers and "جاري البحث عن أقل سيرفر لاعبين..." or "جاري البحث عن سيرفر جديد...",
+        Icon = "globe",
+        Duration = 3,
+    })
+    task.spawn(function()
+        local sortOrder = preferLowPlayers and "Asc" or "Desc"
+        local apiUrl = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=" .. sortOrder .. "&limit=100"
+        local ok, rawBody = pcall(function() return game:HttpGet(apiUrl) end)
+        local chosenServerId = nil
+        if ok and type(rawBody) == "string" and rawBody ~= "" then
+            local okJson, decoded = pcall(function() return HttpService:JSONDecode(rawBody) end)
+            if okJson and type(decoded) == "table" and type(decoded.data) == "table" then
+                local candidates = {}
+                for _, srv in ipairs(decoded.data) do
+                    if type(srv) == "table" and type(srv.id) == "string" and srv.id ~= game.JobId
+                        and type(srv.playing) == "number" and type(srv.maxPlayers) == "number"
+                        and srv.playing > 0 and srv.playing < srv.maxPlayers
+                    then
+                        table.insert(candidates, srv)
+                    end
+                end
+                if #candidates > 0 then
+                    if preferLowPlayers then
+                        table.sort(candidates, function(a, b) return a.playing < b.playing end)
+                        chosenServerId = candidates[1].id
+                    else
+                        chosenServerId = candidates[math.random(1, #candidates)].id
+                    end
+                end
+            end
+        end
+        if chosenServerId then pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, chosenServerId, LocalPlayer) end)
+        else pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end) end
+        task.delay(4, function() State.isTeleportingServer = false end)
+    end)
+end
+
+trackConnection(GuiService.ErrorMessageChanged:Connect(function()
+    if State.scriptAlive and State.autoRejoinEnabled then
+        local errCode = GuiService:GetErrorCode()
+        if errCode and errCode ~= Enum.ConnectionError.OK then task.wait(1.2) rejoinCurrentServer() end
+    end
+end))
+
+trackConnection(TeleportService.TeleportInitFailed:Connect(function()
+    if State.scriptAlive and State.autoRejoinEnabled then
+        State.isTeleportingServer = false
+        task.delay(2, function() if State.scriptAlive and State.autoRejoinEnabled then rejoinCurrentServer() end end)
+    end
+end))
+
+task.spawn(function()
+    local promptGui = CoreGui:WaitForChild("RobloxPromptGui", 10)
+    local overlay = promptGui and promptGui:WaitForChild("promptOverlay", 10)
+    if overlay and State.scriptAlive then
+        trackConnection(overlay.ChildAdded:Connect(function(child)
+            if State.scriptAlive and State.autoRejoinEnabled and child.Name == "ErrorPrompt" then
+                task.wait(1.2)
+                rejoinCurrentServer()
+            end
+        end))
+    end
+end)
+
+local function applyFpsBoostState(enable)
+    if enable then
+        if not State.savedLightingState then
+            State.savedLightingState = { GlobalShadows = Lighting.GlobalShadows, FogEnd = Lighting.FogEnd }
+        end
+        pcall(function()
+            Lighting.GlobalShadows = false
+            Lighting.FogEnd = 9e9
+            for _, eff in ipairs(Lighting:GetChildren()) do
+                if eff:IsA("PostEffect") then
+                    eff:SetAttribute("_ASH3_OrigEnabled", eff.Enabled)
+                    eff.Enabled = false
+                end
+            end
+            local terrain = workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                terrain.WaterWaveSize = 0
+                terrain.WaterWaveSpeed = 0
+                terrain.WaterReflectance = 0
+                terrain.WaterTransparency = 0
+            end
+        end)
+
+        local function optimizeInstance(obj)
+            if obj:IsA("BasePart") then
+                if obj:GetAttribute("_ASH3_OrigMat") == nil then
+                    obj:SetAttribute("_ASH3_OrigMat", obj.Material.Name)
+                    obj:SetAttribute("_ASH3_OrigShadow", obj.CastShadow)
+                end
+                obj.Material = Enum.Material.SmoothPlastic
+                obj.CastShadow = false
+            elseif obj:IsA("Decal") or obj:IsA("Texture") then
+                if obj:GetAttribute("_ASH3_OrigTrans") == nil then
+                    obj:SetAttribute("_ASH3_OrigTrans", obj.Transparency)
+                end
+                obj.Transparency = 1
+            elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+                if obj:GetAttribute("_ASH3_OrigEnabled") == nil then
+                    obj:SetAttribute("_ASH3_OrigEnabled", obj.Enabled)
+                end
+                obj.Enabled = false
+            end
+        end
+
+        task.spawn(function()
+            for i, obj in ipairs(workspace:GetDescendants()) do
+                if not State.scriptAlive or not State.fpsBoostEnabled then break end
+                pcall(optimizeInstance, obj)
+                if i % 350 == 0 then task.wait() end
+            end
+        end)
+
+        if not State.fpsBoostConn then
+            State.fpsBoostConn = trackConnection(workspace.DescendantAdded:Connect(function(obj)
+                if State.scriptAlive and State.fpsBoostEnabled then pcall(optimizeInstance, obj) end
+            end))
+        end
+    else
+        if State.savedLightingState then
+            pcall(function()
+                Lighting.GlobalShadows = State.savedLightingState.GlobalShadows
+                Lighting.FogEnd = State.savedLightingState.FogEnd
+                for _, eff in ipairs(Lighting:GetChildren()) do
+                    if eff:IsA("PostEffect") then
+                        local orig = eff:GetAttribute("_ASH3_OrigEnabled")
+                        if type(orig) == "boolean" then eff.Enabled = orig end
+                    end
+                end
+            end)
+        end
+        task.spawn(function()
+            for i, obj in ipairs(workspace:GetDescendants()) do
+                if not State.scriptAlive then break end
+                pcall(function()
+                    if obj:IsA("BasePart") then
+                        local origMat = obj:GetAttribute("_ASH3_OrigMat")
+                        if type(origMat) == "string" and Enum.Material[origMat] then obj.Material = Enum.Material[origMat] end
+                        local origShadow = obj:GetAttribute("_ASH3_OrigShadow")
+                        if type(origShadow) == "boolean" then obj.CastShadow = origShadow end
+                    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+                        local origT = obj:GetAttribute("_ASH3_OrigTrans")
+                        if type(origT) == "number" then obj.Transparency = origT end
+                    elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+                        local origE = obj:GetAttribute("_ASH3_OrigEnabled")
+                        if type(origE) == "boolean" then obj.Enabled = origE end
+                    end
+                end)
+                if i % 400 == 0 then task.wait() end
+            end
+        end)
+    end
+end
+
+-- [8] المزارع والتطويرات وكاشف الفواكه والبيض (ESP الكامل)
+local function isFarmOwnedByLocalPlayer(farm)
+    local imp = farm and farm:FindFirstChild("Important")
+    local data = imp and imp:FindFirstChild("Data")
+    local owner = data and data:FindFirstChild("Owner")
+    if not owner then return false end
+    if owner:IsA("StringValue") then return owner.Value == LocalPlayer.Name or owner.Value == LocalPlayer.DisplayName or owner.Value == tostring(LocalPlayer.UserId)
+    elseif owner:IsA("ObjectValue") then return owner.Value == LocalPlayer
+    elseif owner:IsA("IntValue") or owner:IsA("NumberValue") then return owner.Value == LocalPlayer.UserId end
+    return false
+end
+
+local function getPlayerFarms()
+    local root = workspace:FindFirstChild("Farm")
+    if not root then return {} end
+    local owned, all = {}, {}
+    for _, farm in ipairs(root:GetChildren()) do
+        if farm:FindFirstChild("Important") then
+            table.insert(all, farm)
+            if isFarmOwnedByLocalPlayer(farm) then table.insert(owned, farm) end
+        end
+    end
+    return (#owned > 0) and owned or all
+end
+
+local function getAllFarms()
+    local root = workspace:FindFirstChild("Farm")
+    if not root then return {} end
+    local list = {}
+    for _, farm in ipairs(root:GetChildren()) do if farm:FindFirstChild("Important") then table.insert(list, farm) end end
+    return list
+end
+
+local function getOtherPlayersFarms()
+    local root = workspace:FindFirstChild("Farm")
+    if not root then return {} end
+    local ownedSet = {}
+    for _, f in ipairs(getPlayerFarms()) do ownedSet[f] = true end
+    local others = {}
+    for _, farm in ipairs(root:GetChildren()) do
+        if farm:FindFirstChild("Important") and not ownedSet[farm] then table.insert(others, farm) end
+    end
+    return others
+end
+
+local function getPlayerPlantsFolders()
+    local folders = {}
+    for _, farm in ipairs(getPlayerFarms()) do
+        local imp = farm:FindFirstChild("Important")
+        local p = imp and imp:FindFirstChild("Plants_Physical")
+        if p then table.insert(folders, p) end
+    end
+    return folders
+end
+
+local function teleportPlayerToCFrame(cf)
+    if not cf then return false end
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    pcall(function() hrp.CFrame = cf + Vector3.new(0, 3.5, 0) end)
+    return true
+end
+
+local function findWorldSpotCFrame(keywords, fallbackCFrame)
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("BasePart") or obj:IsA("Model") then
+            local n = string.lower(obj.Name)
+            for _, kw in ipairs(keywords) do
+                if n == kw or string.find(n, kw, 1, true) then
+                    local ok, cf = pcall(function() return obj:IsA("Model") and obj:GetPivot() or obj.CFrame end)
+                    if ok and cf then return cf end
+                end
+            end
+        end
+    end
+    return fallbackCFrame
+end
+
+local function teleportToMyFarm()
+    local farms = getPlayerFarms()
+    local farm = farms[1]
+    if farm then
+        local ok, cf = pcall(function() return farm:GetPivot() end)
+        if ok and cf then return teleportPlayerToCFrame(cf) end
+    end
+    return false
+end
+
+local function applyHideOtherFarmsState(enable)
+    local function setFarmHidden(farm, hidden)
+        if not farm then return end
+        local targetRoot = farm:FindFirstChild("Important") or farm
+        for _, obj in ipairs(targetRoot:GetDescendants()) do
+            pcall(function()
+                if obj:IsA("BasePart") then
+                    obj.LocalTransparencyModifier = hidden and 1 or 0
+                elseif obj:IsA("Decal") or obj:IsA("Texture") then
+                    if hidden then
+                        if obj:GetAttribute("_ASH3_FarmOrigT") == nil then obj:SetAttribute("_ASH3_FarmOrigT", obj.Transparency) end
+                        obj.Transparency = 1
+                    else
+                        local orig = obj:GetAttribute("_ASH3_FarmOrigT")
+                        if type(orig) == "number" then obj.Transparency = orig end
+                    end
+                elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
+                    if obj.Name ~= "ASH3_FruitESP" and obj.Name ~= "ASH3_EggESP" then
+                        if hidden then
+                            if obj:GetAttribute("_ASH3_FarmOrigE") == nil then obj:SetAttribute("_ASH3_FarmOrigE", obj.Enabled) end
+                            obj.Enabled = false
+                        else
+                            local orig = obj:GetAttribute("_ASH3_FarmOrigE")
+                            if type(orig) == "boolean" then obj.Enabled = orig end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    for _, farm in ipairs(getOtherPlayersFarms()) do setFarmHidden(farm, enable) end
+
+    if enable and not State.hideFarmsConn then
+        local farmRoot = workspace:FindFirstChild("Farm")
+        if farmRoot then
+            State.hideFarmsConn = trackConnection(farmRoot.DescendantAdded:Connect(function(desc)
+                if not State.scriptAlive or not State.hideOtherFarmsEnabled then return end
+                local farmModel = desc:FindFirstAncestorOfClass("Model")
+                while farmModel and farmModel.Parent ~= farmRoot do
+                    farmModel = farmModel.Parent and farmModel.Parent:FindFirstAncestorOfClass("Model")
+                end
+                if farmModel and not isFarmOwnedByLocalPlayer(farmModel) then
+                    pcall(function()
+                        if desc:IsA("BasePart") then desc.LocalTransparencyModifier = 1
+                        elseif desc:IsA("Decal") or desc:IsA("Texture") then desc:SetAttribute("_ASH3_FarmOrigT", desc.Transparency) desc.Transparency = 1
+                        elseif desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("BillboardGui") or desc:IsA("SurfaceGui") then
+                            if desc.Name ~= "ASH3_FruitESP" and desc.Name ~= "ASH3_EggESP" then
+                                desc:SetAttribute("_ASH3_FarmOrigE", desc.Enabled)
+                                desc.Enabled = false
+                            end
+                        end
+                    end)
+                end
+            end))
+        end
+    end
+end
+
+local function getFruitActiveMutations(fruit)
+    local muts = {}
+    if not fruit then return muts end
+    local function registerMutation(rawVal)
+        if type(rawVal) ~= "string" then return end
+        local clean = normalizeName(rawVal)
+        if clean ~= "" and clean ~= "normal" and clean ~= "none" and not NonMutationKeys[clean] then
+            muts[clean] = true
+            local compact = clean:gsub("%s+", "")
+            if compact ~= "" then muts[compact] = true end
+        end
+    end
+    local function inspectObj(obj)
+        if not obj then return end
+        for attrKey, attrVal in pairs(obj:GetAttributes()) do
+            if attrVal == true then registerMutation(attrKey)
+            elseif type(attrVal) == "string" then
+                local lk = string.lower(attrKey)
+                if lk == "variant" or lk == "mutation" or lk == "mutations" then
+                    for token in string.gmatch(attrVal, "[^,%s]+") do registerMutation(token) end
+                end
+            end
+        end
+    end
+    inspectObj(fruit)
+    local variantVal = fruit:FindFirstChild("Variant")
+    if variantVal and variantVal:IsA("StringValue") then registerMutation(variantVal.Value) end
+    local mutObj = fruit:FindFirstChild("Mutation") or fruit:FindFirstChild("Mutations")
+    if mutObj and mutObj:IsA("StringValue") then
+        for token in string.gmatch(mutObj.Value, "[^,%s]+") do registerMutation(token) end
+    end
+    for _, child in ipairs(fruit:GetChildren()) do
+        if child:IsA("BoolValue") and child.Value == true then registerMutation(child.Name)
+        elseif child:IsA("BasePart") then inspectObj(child) end
+    end
+    return muts
+end
+
+local function getFruitDisplayMutations(fruit)
+    local list, seen = {}, {}
+    if not fruit then return list end
+    local function addDisplayMut(rawVal)
+        if type(rawVal) ~= "string" then return end
+        local trimmed = rawVal:gsub("^%s+", ""):gsub("%s+$", "")
+        local lower = string.lower(trimmed)
+        if trimmed == "" or lower == "normal" or lower == "none" or NonMutationKeys[lower] or string.sub(lower, 1, 6) == "_ash3_" then
+            return
+        end
+        if not seen[lower] then seen[lower] = true table.insert(list, trimmed) end
+    end
+    local function scanObj(obj)
+        if not obj then return end
+        for attrKey, attrVal in pairs(obj:GetAttributes()) do
+            if attrVal == true then addDisplayMut(attrKey)
+            elseif type(attrVal) == "string" then
+                local lk = string.lower(attrKey)
+                if lk == "variant" or lk == "mutation" or lk == "mutations" then
+                    for token in string.gmatch(attrVal, "[^,%s]+") do addDisplayMut(token) end
+                end
+            end
+        end
+    end
+    scanObj(fruit)
+    local variantVal = fruit:FindFirstChild("Variant")
+    if variantVal and variantVal:IsA("StringValue") then addDisplayMut(variantVal.Value) end
+    local mutObj = fruit:FindFirstChild("Mutation") or fruit:FindFirstChild("Mutations")
+    if mutObj and mutObj:IsA("StringValue") then
+        for token in string.gmatch(mutObj.Value, "[^,%s]+") do addDisplayMut(token) end
+    end
+    for _, child in ipairs(fruit:GetChildren()) do
+        if child:IsA("BoolValue") and child.Value == true then addDisplayMut(child.Name)
+        elseif child:IsA("BasePart") then scanObj(child) end
+    end
+    return list
+end
+
+local function getFruitWorldWeight(fruit)
+    if not fruit then return 0 end
+    local wAttr = fruit:GetAttribute("Weight") or fruit:GetAttribute("Mass")
+    if type(wAttr) == "number" then return wAttr end
+    local wObj = fruit:FindFirstChild("Weight") or fruit:FindFirstChild("Mass")
+    if wObj and (wObj:IsA("NumberValue") or wObj:IsA("IntValue")) then return wObj.Value end
+    local parsed = string.match(fruit.Name or "", "%[([%d%.]+)%s*[kK][gG]%]")
+    return parsed and (tonumber(parsed) or 0) or 0
+end
+
+local function clearAllFruitEsp()
+    for inst, gui in pairs(UI.activeFruitEspMap) do
+        if gui then pcall(function() gui:Destroy() end) end
+        UI.activeFruitEspMap[inst] = nil
+    end
+end
+
+local function clearAllEggEsp()
+    for inst, gui in pairs(UI.activeEggEspMap) do
+        if gui then pcall(function() gui:Destroy() end) end
+        UI.activeEggEspMap[inst] = nil
+    end
+end
+
+local function getEspAdornee(inst)
+    if not inst then return nil end
+    if inst:IsA("BasePart") then return inst end
+    if inst:IsA("Model") then return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true) end
+    return nil
+end
+
+local function getEspAnchorPosition(inst)
+    local adorn = getEspAdornee(inst)
+    if adorn then return adorn.Position end
+    if inst:IsA("Model") then
+        local ok, cf = pcall(function() return inst:GetPivot() end)
+        if ok and cf then return cf.Position end
+    end
+    return nil
+end
+
+local function updateFruitEspPass()
+    if not State.scriptAlive or not State.fruitEspEnabled then
+        if next(UI.activeFruitEspMap) then clearAllFruitEsp() end
+        return
+    end
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local cam = workspace.CurrentCamera
+    local originPos = (hrp and hrp.Position) or (cam and cam.CFrame.Position)
+    if not originPos then return end
+
+    local validTargets, shownCount = {}, 0
+    for _, farm in ipairs(State.fruitEspAllFarms and getAllFarms() or getPlayerFarms()) do
+        if shownCount >= 130 then break end
+        local imp = farm:FindFirstChild("Important")
+        local plants = imp and imp:FindFirstChild("Plants_Physical")
+        if plants then
+            for _, plant in ipairs(plants:GetChildren()) do
+                if shownCount >= 130 then break end
+                local fc = plant:FindFirstChild("Fruits")
+                for _, fruit in ipairs(fc and fc:GetChildren() or { plant }) do
+                    if shownCount >= 130 then break end
+                    if fruit:IsA("Model") or fruit:IsA("BasePart") then
+                        local pos = getEspAnchorPosition(fruit)
+                        if pos and (pos - originPos).Magnitude <= State.fruitEspMaxDist then
+                            local mutList = getFruitDisplayMutations(fruit)
+                            if (not State.fruitEspMutatedOnly) or (#mutList > 0) then
+                                local adornee = getEspAdornee(fruit)
+                                if adornee then
+                                    validTargets[fruit] = true
+                                    shownCount = shownCount + 1
+                                    local cleanName = (fruit:GetAttribute("ItemName") or fruit:GetAttribute("FruitName") or plant.Name or fruit.Name)
+                                        :gsub("%b[]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                                    local weight = getFruitWorldWeight(fruit)
+                                    local weightText = (weight > 0) and string.format(" [%.2f kg]", weight) or ""
+                                    local bb = UI.activeFruitEspMap[fruit]
+                                    if not bb or not bb.Parent then
+                                        bb = Instance.new("BillboardGui")
+                                        bb.Name = "ASH3_FruitESP"
+                                        bb.Size = UDim2.fromOffset(210, 44)
+                                        bb.StudsOffset = Vector3.new(0, 2.2, 0)
+                                        bb.AlwaysOnTop = true
+                                        bb.Adornee = adornee
+                                        bb.Parent = adornee
+
+                                        local titleLbl = Instance.new("TextLabel")
+                                        titleLbl.Name = "TitleLbl"
+                                        titleLbl.Size = UDim2.new(1, 0, 0.52, 0)
+                                        titleLbl.BackgroundTransparency = 1
+                                        titleLbl.Font = Enum.Font.GothamBold
+                                        titleLbl.TextSize = 12
+                                        titleLbl.TextStrokeTransparency = 0.25
+                                        titleLbl.Parent = bb
+
+                                        local subLbl = Instance.new("TextLabel")
+                                        subLbl.Name = "SubLbl"
+                                        subLbl.Size = UDim2.new(1, 0, 0.48, 0)
+                                        subLbl.Position = UDim2.fromScale(0, 0.52)
+                                        subLbl.BackgroundTransparency = 1
+                                        subLbl.Font = Enum.Font.GothamSemibold
+                                        subLbl.TextSize = 11
+                                        subLbl.TextStrokeTransparency = 0.25
+                                        subLbl.TextColor3 = Color3.fromRGB(250, 204, 21)
+                                        subLbl.Parent = bb
+                                        UI.activeFruitEspMap[fruit] = bb
+                                    end
+                                    bb.MaxDistance = State.fruitEspMaxDist
+                                    bb.TitleLbl.Text = cleanName .. weightText
+                                    bb.TitleLbl.TextColor3 = (#mutList > 0) and Color3.fromRGB(125, 211, 252) or Color3.fromRGB(240, 253, 244)
+                                    bb.SubLbl.Text = (#mutList > 0) and ("✨ " .. table.concat(mutList, " • ")) or ""
+                                    bb.SubLbl.Visible = (#mutList > 0)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for inst, bb in pairs(UI.activeFruitEspMap) do
+        if not validTargets[inst] or not inst.Parent then pcall(function() bb:Destroy() end) UI.activeFruitEspMap[inst] = nil end
+    end
+end
+
+local function formatRemainingSeconds(secs)
+    local s = math.max(0, math.floor(secs + 0.5))
+    if s <= 0 then return "جاهزة للتفقيس! (READY)", true end
+    local hrs = math.floor(s / 3600)
+    local mins = math.floor((s % 3600) / 60)
+    local rem = s % 60
+    return ((hrs > 0) and string.format("⏳ %02d:%02d:%02d", hrs, mins, rem) or string.format("⏳ %02d:%02d", mins, rem)), false
+end
+
+local function extractEggStatusText(eggObj)
+    if not eggObj then return "بيضة", false end
+    if eggObj:GetAttribute("ReadyToHatch") == true or eggObj:GetAttribute("CanHatch") == true then
+        return "جاهزة للتفقيس! (READY)", true
+    end
+    for _, attrName in ipairs({ "TimeLeft", "RemainingTime", "HatchTime", "Timer", "Duration" }) do
+        local v = eggObj:GetAttribute(attrName)
+        if type(v) == "number" then return formatRemainingSeconds(v) end
+    end
+    local endAttr = eggObj:GetAttribute("HatchEndTime") or eggObj:GetAttribute("EndTime")
+    if type(endAttr) == "number" and endAttr > 100000 then
+        local diff = endAttr - workspace:GetServerTimeNow()
+        return formatRemainingSeconds(diff)
+    end
+    for _, child in ipairs(eggObj:GetDescendants()) do
+        if child:IsA("NumberValue") or child:IsA("IntValue") then
+            local ln = string.lower(child.Name)
+            if string.find(ln, "time", 1, true) or string.find(ln, "hatch", 1, true) or string.find(ln, "timer", 1, true) then
+                return formatRemainingSeconds(child.Value)
+            end
+        elseif child:IsA("TextLabel") and child.Name ~= "TitleLbl" and child.Name ~= "SubLbl" then
+            local txt = (child.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            local ltxt = string.lower(txt)
+            if txt ~= "" and (string.find(ltxt, "ready", 1, true) or string.find(ltxt, "hatch", 1, true) or string.find(txt, ":", 1, true) or string.find(ltxt, "s", 1, true)) then
+                local isReady = string.find(ltxt, "ready", 1, true) ~= nil or string.find(ltxt, "hatch!", 1, true) ~= nil
+                return isReady and "جاهزة للتفقيس! (READY)" or ("⏳ " .. txt), isReady
+            end
+        end
+    end
+    return "قيد التفقيس...", false
+end
+
+local function updateEggEspPass()
+    if not State.scriptAlive or not State.eggEspEnabled then
+        if next(UI.activeEggEspMap) then clearAllEggEsp() end
+        return
+    end
+    local validEggs = {}
+    local function inspectEggCandidate(obj)
+        if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
+        local attrEgg = obj:GetAttribute("EggName") or obj:GetAttribute("EggType")
+        local eggTitle = (type(attrEgg) == "string" and attrEgg ~= "") and attrEgg or (obj.Name or "")
+        if string.find(string.lower(eggTitle), "egg", 1, true) then
+            local adornee = getEspAdornee(obj)
+            if adornee then
+                validEggs[obj] = true
+                local statusText, isReady = extractEggStatusText(obj)
+                local cleanEggName = eggTitle:gsub("%b[]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                local bb = UI.activeEggEspMap[obj]
+                if not bb or not bb.Parent then
+                    bb = Instance.new("BillboardGui")
+                    bb.Name = "ASH3_EggESP"
+                    bb.Size = UDim2.fromOffset(200, 46)
+                    bb.StudsOffset = Vector3.new(0, 2.8, 0)
+                    bb.AlwaysOnTop = true
+                    bb.MaxDistance = 600
+                    bb.Adornee = adornee
+                    bb.Parent = adornee
+
+                    local titleLbl = Instance.new("TextLabel")
+                    titleLbl.Name = "TitleLbl"
+                    titleLbl.Size = UDim2.new(1, 0, 0.52, 0)
+                    titleLbl.BackgroundTransparency = 1
+                    titleLbl.Font = Enum.Font.GothamBold
+                    titleLbl.TextSize = 13
+                    titleLbl.TextStrokeTransparency = 0.2
+                    titleLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+                    titleLbl.Parent = bb
+
+                    local subLbl = Instance.new("TextLabel")
+                    subLbl.Name = "SubLbl"
+                    subLbl.Size = UDim2.new(1, 0, 0.48, 0)
+                    subLbl.Position = UDim2.fromScale(0, 0.52)
+                    subLbl.BackgroundTransparency = 1
+                    subLbl.Font = Enum.Font.GothamBold
+                    subLbl.TextSize = 12
+                    subLbl.TextStrokeTransparency = 0.2
+                    subLbl.Parent = bb
+                    UI.activeEggEspMap[obj] = bb
+                end
+                bb.TitleLbl.Text = "🥚 " .. cleanEggName
+                bb.SubLbl.Text = statusText
+                bb.SubLbl.TextColor3 = isReady and Color3.fromRGB(74, 222, 128) or Color3.fromRGB(250, 204, 21)
+            end
+        end
+    end
+
+    for _, farm in ipairs(State.eggEspAllFarms and getAllFarms() or getPlayerFarms()) do
+        local imp = farm:FindFirstChild("Important")
+        if imp then
+            local objsPhysical = imp:FindFirstChild("Objects_Physical")
+            if objsPhysical then
+                for _, child in ipairs(objsPhysical:GetChildren()) do inspectEggCandidate(child) end
+            end
+            for _, child in ipairs(imp:GetChildren()) do
+                if child ~= objsPhysical and child.Name ~= "Plants_Physical" then inspectEggCandidate(child) end
+            end
+        end
+    end
+    for inst, bb in pairs(UI.activeEggEspMap) do
+        if not validEggs[inst] or not inst.Parent then pcall(function() bb:Destroy() end) UI.activeEggEspMap[inst] = nil end
+    end
+end
+
+-- [9] الشنطة، التفضيل التلقائي، البيع، القطف، الزراعة، الجرافة، التفقيس، و Mrs. Claus
+local function getCurrentBackpackCount()
+    local count = 0
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then count = count + #bp:GetChildren() end
+    if LocalPlayer.Character then
+        for _, child in ipairs(LocalPlayer.Character:GetChildren()) do
+            if child:IsA("Tool") then count = count + 1 end
+        end
+    end
+    return count
+end
+
+local function updateAutomaticStatusCard()
+    if not UI.automaticStatusParagraph then return end
+    local bpCount = getCurrentBackpackCount()
+    local activeModes = {}
+    if State.autoHarvestAllEnabled then table.insert(activeModes, "قطف الكل (" .. State.harvestSpeed .. ")") end
+    if State.autoTakeSpecificEnabled then table.insert(activeModes, "قطف محدد (" .. State.harvestSpeed .. ")") end
+    if State.autoTakeChristmasEnabled then table.insert(activeModes, "كريسميس (" .. State.christmasHarvestSpeed .. ")") end
+    if State.autoFavoriteEnabled then table.insert(activeModes, "تفضيل") end
+    if State.autoSellOnFullEnabled or State.autoSellIntervalEnabled then table.insert(activeModes, "بيع") end
+    if State.autoPlantEnabled then table.insert(activeModes, "زراعة") end
+    if State.autoShovelEnabled then table.insert(activeModes, "جرافة") end
+    if State.autoHatchEggsEnabled then table.insert(activeModes, "تفقيس") end
+    local modesText = (#activeModes > 0) and table.concat(activeModes, " • ") or "متوقف حالياً"
+    local bagTag = State.isBackpackFull and " (ممتلئة!)" or ""
+    local desc = "الحقيبة: " .. tostring(bpCount) .. " عنصر" .. bagTag .. " | الثيم: " .. State.currentTheme .. "\nالنشط: " .. modesText
+    pcall(function()
+        if type(UI.automaticStatusParagraph.SetDesc) == "function" then
+            UI.automaticStatusParagraph:SetDesc(desc)
+        end
+    end)
+end
+
+local function parseFruitToolInfo(tool)
+    if not tool or not tool:IsA("Tool") then return nil, 0, "" end
+    local rawName = tool.Name or ""
+    local lowerRaw = string.lower(rawName)
+    if string.find(lowerRaw, "seed", 1, true) or string.find(lowerRaw, "egg", 1, true)
+        or string.find(lowerRaw, "sprinkler", 1, true) or string.find(lowerRaw, "shovel", 1, true)
+        or string.find(lowerRaw, "trowel", 1, true) or string.find(lowerRaw, "wrench", 1, true)
+        or string.find(lowerRaw, "watering", 1, true) or string.find(lowerRaw, "tool", 1, true)
+    then
+        return nil, 0, ""
+    end
+    local weight = 0
+    local attrWeight = tool:GetAttribute("Weight")
+    if type(attrWeight) == "number" then
+        weight = attrWeight
+    else
+        local weightVal = tool:FindFirstChild("Weight")
+        if weightVal and (weightVal:IsA("NumberValue") or weightVal:IsA("IntValue")) then weight = weightVal.Value
+        else
+            local parsed = string.match(rawName, "%[([%d%.]+)%s*[kK][gG]%]")
+            if parsed then weight = tonumber(parsed) or 0 end
+        end
+    end
+    local attrName = tool:GetAttribute("ItemName") or tool:GetAttribute("FruitName")
+    local cleanFruitName = (type(attrName) == "string" and attrName ~= "")
+        and attrName
+        or ((rawName:gsub("%b[]", "")):gsub("^%s+", ""):gsub("%s+$", ""))
+    if not cleanFruitName or cleanFruitName == "" then return nil, 0, "" end
+    local attrMut = tool:GetAttribute("Mutation")
+    return cleanFruitName, weight, (type(attrMut) == "string") and attrMut or rawName
+end
+
+local function isToolAlreadyFavorited(tool)
+    if not tool then return false end
+    if UI.favoritedToolsCache[tool] then return true end
+    if tool:GetAttribute("Favorite") == true or tool:GetAttribute("Favorited") == true or tool:GetAttribute("IsFavorited") == true then
+        UI.favoritedToolsCache[tool] = true
+        return true
+    end
+    local favVal = tool:FindFirstChild("Favorite") or tool:FindFirstChild("Favorited")
+    if favVal and favVal:IsA("BoolValue") and favVal.Value == true then
+        UI.favoritedToolsCache[tool] = true
+        return true
+    end
+    return false
+end
+
+local function extractSelectedList(selectedTable, allList, buyAllFlag)
+    if buyAllFlag then return allList end
+    local chosenSet = {}
+    if type(selectedTable) == "table" then
+        for k, v in pairs(selectedTable) do
+            if type(k) == "number" and type(v) == "string" then chosenSet[v] = true
+            elseif type(k) == "string" and v == true then chosenSet[k] = true end
+        end
+    end
+    if chosenSet[SELECT_ALL_LABEL] then return allList end
+    chosenSet[SELECT_ALL_LABEL] = nil
+    local orderedList = {}
+    for _, name in ipairs(allList) do
+        if chosenSet[name] then table.insert(orderedList, name) chosenSet[name] = nil end
+    end
+    for extraName in pairs(chosenSet) do
+        if extraName ~= SELECT_ALL_LABEL then table.insert(orderedList, extraName) end
+    end
+    return orderedList
+end
+
+local function autoFavoriteMatchingToolsOnce(notifyResult)
+    if not State.scriptAlive then return 0 end
+    local ge = getGameEvents()
+    local favRemote = ge and ge:FindFirstChild("Favorite_Item")
+    if not favRemote then
+        if notifyResult then
+            notifyUser({ Title = "ASH₃ - التفضيل", Content = "لم يتم العثور على ريموت Favorite_Item!", Icon = "alert-circle", Duration = 2 })
+        end
+        return 0
+    end
+
+    local selectedFavSet = {}
+    for _, name in ipairs(extractSelectedList(State.selectedFavoriteFruits, Lists.AllFruits, false)) do
+        local norm = normalizeName(name)
+        if norm ~= "" then selectedFavSet[norm] = true end
+    end
+
+    local favCount = 0
+    for _, container in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") and not isToolAlreadyFavorited(tool) then
+                    local fName, fWeight = parseFruitToolInfo(tool)
+                    if fName then
+                        local shouldFav = false
+                        if selectedFavSet[normalizeName(fName)] then
+                            shouldFav = true
+                        end
+                        if not shouldFav and State.autoFavoriteMutated then
+                            local muts = getFruitDisplayMutations(tool)
+                            if #muts > 0 then shouldFav = true end
+                        end
+                        if not shouldFav and State.autoFavoriteMinWeight > 0 and fWeight >= State.autoFavoriteMinWeight then
+                            shouldFav = true
+                        end
+                        if shouldFav then
+                            UI.favoritedToolsCache[tool] = true
+                            if pcall(function() favRemote:FireServer(tool) end) then
+                                favCount = favCount + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if notifyResult then
+        notifyUser({
+            Title = "ASH₃ - التفضيل",
+            Content = favCount > 0 and ("تم تفضيل وقفل (" .. tostring(favCount) .. ") فاكهة نادرة!") or "لا توجد فواكه جديدة مطابقة للتفضيل",
+            Icon = "star",
+            Duration = 2,
+        })
+    end
+    return favCount
+end
+
+local function findSellStandCFrame()
+    return findWorldSpotCFrame({ "sell_point", "sellpoint", "steven", "sell" }, CFrame.new(62, 4, -26))
+end
+
+local function sellInventoryFruits()
+    if not State.scriptAlive or State.isSellingInventory then return false end
+    if os.clock() - State.lastSellAttempt < 1.2 then return false end
+    local ge = getGameEvents()
+    local sellRemote = ge and ge:FindFirstChild("Sell_Inventory")
+    if not sellRemote then return false end
+
+    if State.autoFavoriteEnabled then
+        autoFavoriteMatchingToolsOnce(false)
+        task.wait(0.08)
+    end
+
+    State.isSellingInventory = true
+    State.lastSellAttempt = os.clock()
+    local beforeCount = getCurrentBackpackCount()
+
+    pcall(function() sellRemote:FireServer() end)
+    task.wait(0.2)
+
+    if getCurrentBackpackCount() >= beforeCount and beforeCount > 0 then
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            local origCFrame = hrp.CFrame
+            local targetCFrame = findSellStandCFrame()
+            pcall(function() hrp.CFrame = targetCFrame + Vector3.new(0, 3, 0) end)
+            task.wait(0.15)
+            pcall(function() sellRemote:FireServer() end)
+            task.wait(0.15)
+            pcall(function() hrp.CFrame = origCFrame end)
+        end
+    end
+
+    task.wait(0.1)
+    if State.fullBackpackCount > 0 and getCurrentBackpackCount() < State.fullBackpackCount then
+        State.isBackpackFull = false
+    end
+
+    State.isSellingInventory = false
+    updateAutomaticStatusCard()
+    return getCurrentBackpackCount() < beforeCount
+end
+
+local function markBackpackFull()
+    State.isBackpackFull = true
+    State.lastBackpackFullNotice = os.clock()
+    local current = getCurrentBackpackCount()
+    if current > 0 then State.fullBackpackCount = current end
+
+    if State.autoSellOnFullEnabled and State.scriptAlive then
+        task.spawn(function()
+            local sold = sellInventoryFruits()
+            if State.scriptAlive and sold then
+                notifyUser({ Title = "ASH₃ - البيع التلقائي", Content = "الشنطة امتلأت — تم بيع الفواكه تلقائياً!", Icon = "coins", Duration = 2 })
+            end
+        end)
+    end
+end
+
+local function canCollectWithBackpackCheck()
+    if not State.isBackpackFull then
+        if State.fullBackpackCount > 0 and getCurrentBackpackCount() >= State.fullBackpackCount then
+            markBackpackFull()
+            return false
+        end
+        return true
+    end
+    local current = getCurrentBackpackCount()
+    if State.fullBackpackCount > 0 and current < State.fullBackpackCount then
+        State.isBackpackFull = false
+        return true
+    end
+    if os.clock() - State.lastBackpackFullNotice > 12 then
+        State.isBackpackFull = false
+        return true
+    end
+    return false
+end
+
+local function bindBackpackWatcher(bp)
+    if not bp then return end
+    trackConnection(bp.ChildAdded:Connect(function()
+        if State.scriptAlive and State.autoFavoriteEnabled then
+            task.defer(function() autoFavoriteMatchingToolsOnce(false) end)
+        end
+    end))
+    trackConnection(bp.ChildRemoved:Connect(function()
+        if State.scriptAlive and State.isBackpackFull then
+            task.defer(function()
+                if State.fullBackpackCount > 0 and getCurrentBackpackCount() < State.fullBackpackCount then
+                    State.isBackpackFull = false
+                end
+            end)
+        end
+    end))
+end
+
+task.spawn(function()
+    local bp = LocalPlayer:WaitForChild("Backpack", 15)
+    if not State.scriptAlive or not bp then return end
+    bindBackpackWatcher(bp)
+    trackConnection(LocalPlayer.ChildAdded:Connect(function(child)
+        if State.scriptAlive and child:IsA("Backpack") then bindBackpackWatcher(child) end
+    end))
+end)
+
+local function isChristmasEventFruit(fruitName)
+    local norm = normalizeName(fruitName)
+    if norm == "" or Lists.ChristmasFruitSet[norm] then return true end
+    local noPrefix = norm:gsub("^festive%s+", "")
+    if Lists.ChristmasFruitSet[noPrefix] or Lists.ChristmasFruitSet["festive " .. noPrefix] then return true end
+    if string.find(norm, "festive", 1, true) or string.find(norm, "christmas", 1, true)
+        or string.find(norm, "holly", 1, true) or string.find(norm, "everfrost", 1, true)
+        or string.find(norm, "jingle", 1, true) or string.find(norm, "frostspice", 1, true)
+        or string.find(norm, "pinepuff", 1, true) or string.find(norm, "mistletoe", 1, true)
+        or string.find(norm, "nutcracker", 1, true)
+    then
+        return true
+    end
+    return false
+end
+
+local function updateMrsClausStatusUI()
+    if not UI.mrsClausStatusParagraph then return end
+    local gardenTag = (State.mrsClausRequiredFruit ~= "") and (isChristmasEventFruit(State.mrsClausRequiredFruit) and " [كريسميس]" or " [حديقة عادية]") or ""
+    local mutTag = (State.mrsClausRequiredMutation ~= "") and (" | الطفرة: " .. State.mrsClausRequiredMutation) or ""
+    local descText = (State.mrsClausRequiredFruit ~= "")
+        and ("الفاكهة: " .. State.mrsClausRequiredFruit .. gardenTag .. " | الوزن: " .. tostring(State.mrsClausRequiredKg) .. "kg+" .. mutTag)
+        or "بانتظار قراءة طلب Mrs. Claus..."
+    pcall(function()
+        if type(UI.mrsClausStatusParagraph.SetDesc) == "function" then
+            UI.mrsClausStatusParagraph:SetDesc(descText)
+        elseif type(UI.mrsClausStatusParagraph.Set) == "function" then
+            UI.mrsClausStatusParagraph:Set({ Title = "الطلب الحالي لـ Mrs. Claus", Desc = descText })
+        end
+    end)
+end
+
+local function setMrsClausRequest(fruitName, minKg, mutationName)
+    local cleanFruit = (fruitName or ""):gsub("[!%.%?]+$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if cleanFruit == "" then return end
+    local parsedKg = tonumber(minKg) or 0
+    local cleanMut = (mutationName ~= nil) and (mutationName:gsub("^%s+", ""):gsub("%s+$", "")) or State.mrsClausRequiredMutation
+    if string.lower(cleanMut) == "none" then cleanMut = "" end
+
+    if State.mrsClausRequiredFruit ~= cleanFruit or State.mrsClausRequiredKg ~= parsedKg or State.mrsClausRequiredMutation ~= cleanMut then
+        State.mrsClausRequiredFruit = cleanFruit
+        State.mrsClausRequiredKg = parsedKg
+        State.mrsClausRequiredMutation = cleanMut
+        State.lastGardenSwitchHarvestTime = 0
+        updateMrsClausStatusUI()
+    end
+end
+
+local function readFromMrsClausRewardBillboard()
+    local model = workspace:FindFirstChild("NaughtyOrNiceModel") or workspace:FindFirstChild("NaughtyOrNiceModel", true)
+    local imp = model and model:FindFirstChild("Important")
+    local sign = imp and imp:FindFirstChild("NeededSign")
+    local part = sign and sign:FindFirstChild("NeededBillboardPart")
+    local bb = part and part:FindFirstChild("RewardBillboard")
+    local frame = bb and bb:FindFirstChild("Frame")
+    local itemFrame = frame and (frame:FindFirstChild("1") or frame:FindFirstChildWhichIsA("Frame"))
+    local inner = itemFrame and itemFrame:FindFirstChild("Inner")
+    if not inner then return false end
+
+    if UI.hookedRewardInner ~= inner then
+        UI.hookedRewardInner = inner
+        for _, lblName in ipairs({ "NameText", "QuantityText", "Mutation" }) do
+            local lbl = inner:FindFirstChild(lblName)
+            if lbl and lbl:IsA("TextLabel") then
+                trackConnection(lbl:GetPropertyChangedSignal("Text"):Connect(function()
+                    if State.scriptAlive then readFromMrsClausRewardBillboard() end
+                end))
+                trackConnection(lbl:GetPropertyChangedSignal("Visible"):Connect(function()
+                    if State.scriptAlive then readFromMrsClausRewardBillboard() end
+                end))
+            end
+        end
+    end
+
+    local nameLbl = inner:FindFirstChild("NameText")
+    local qtyLbl = inner:FindFirstChild("QuantityText")
+    local mutLbl = inner:FindFirstChild("Mutation")
+    local fruitText = (nameLbl and nameLbl:IsA("TextLabel")) and (nameLbl.Text or "") or ""
+    local qtyText = (qtyLbl and qtyLbl:IsA("TextLabel")) and (qtyLbl.Text or "") or ""
+    local mutText = (mutLbl and mutLbl:IsA("TextLabel") and mutLbl.Visible) and (mutLbl.Text or "") or ""
+
+    local cleanFruit = fruitText:gsub("^%s+", ""):gsub("%s+$", "")
+    local kgStr = string.match(qtyText, "([%d%.]+)%s*[kK][gG]") or string.match(qtyText, "([%d%.]+)")
+    if cleanFruit ~= "" then
+        setMrsClausRequest(cleanFruit, kgStr and (tonumber(kgStr) or 0) or 0, mutText)
+        return true
+    end
+    return false
+end
+
+local function parseMrsClausBannerText(txt)
+    if type(txt) ~= "string" or txt == "" then return end
+    if string.find(string.lower(txt), "wants a", 1, true) then
+        local kgStr, fruitPart = string.match(txt, "[Ww]ants%s+a%s+([%d%.]+)%s*[kK][gG]%+?%s*(.+)")
+        if kgStr and fruitPart then setMrsClausRequest(fruitPart, tonumber(kgStr) or 0, "") return end
+        local fruitOnly = string.match(txt, "[Ww]ants%s+a%s+(.+)")
+        if fruitOnly then setMrsClausRequest(fruitOnly, 0, "") end
+    end
+end
+
+local function isSameFruitType(toolFruitName, targetFruitName)
+    local a, b = normalizeName(toolFruitName), normalizeName(targetFruitName)
+    if a == "" or b == "" then return false end
+    if a == b then return true end
+    local aNoPrefix, bNoPrefix = a:gsub("^festive%s+", ""), b:gsub("^festive%s+", "")
+    return aNoPrefix == bNoPrefix and (string.find(a, "festive", 1, true) ~= nil) == (string.find(b, "festive", 1, true) ~= nil)
+end
+
+local function findMatchingFruitTool(targetFruit, minKg, reqMutation)
+    if not targetFruit or targetFruit == "" then return nil, 0 end
+    local normReqMut = normalizeName(reqMutation)
+    local candidates = {}
+    for _, container in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") then
+                    local fName, fWeight, fMut = parseFruitToolInfo(child)
+                    if fName and isSameFruitType(fName, targetFruit) and fWeight >= (minKg or 0) then
+                        local mutOk = (normReqMut == "")
+                            or (string.find(normalizeName(fMut), normReqMut, 1, true) ~= nil)
+                            or (string.find(normalizeName(child.Name), normReqMut, 1, true) ~= nil)
+                        if mutOk then table.insert(candidates, { tool = child, weight = fWeight }) end
+                    end
+                end
+            end
+        end
+    end
+    if #candidates == 0 then return nil, 0 end
+    table.sort(candidates, function(x, y) return x.weight < y.weight end)
+    return candidates[1].tool, candidates[1].weight
+end
+
+local function clickSubmitHeldFruitDialogOption()
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not playerGui then return false end
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and gui.Enabled then
+            for _, obj in ipairs(gui:GetDescendants()) do
+                if obj:IsA("TextButton") or obj:IsA("ImageButton") or obj:IsA("TextLabel") then
+                    if string.find(string.lower(obj.Text or ""), "submit held fruit", 1, true) then
+                        local btn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiButton")
+                        if btn and btn.Visible then
+                            if type(firesignal) == "function" then
+                                pcall(function() firesignal(btn.Activated) end)
+                                pcall(function() firesignal(btn.MouseButton1Click) end)
+                            end
+                            pcall(function() VirtualUser:ClickButton1(btn.AbsolutePosition + (btn.AbsoluteSize / 2)) end)
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function isHarvestableInstance(inst)
+    if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
+    local prompt = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt then
+        return prompt.Enabled
+    end
+    local canHarvest = inst:GetAttribute("CanHarvest")
+    if type(canHarvest) == "boolean" then return canHarvest end
+    local ready = inst:GetAttribute("Ready") or inst:GetAttribute("Ripe")
+    if type(ready) == "boolean" then return ready end
+    return true
+end
+
+local function collectFruitsWithOptions(targetNameSet, harvestAllMode, filterFn, speedPresetName)
+    if not State.scriptAlive or not canCollectWithBackpackCheck() then return 0 end
+    if (not harvestAllMode) and (not targetNameSet or not next(targetNameSet)) then return 0 end
+    local collectRemote = getCollectRemote()
+    if not collectRemote then return 0 end
+
+    local fruitsToCollect, mutatedHarvestedLabels = {}, {}
+    for _, plantsFolder in ipairs(getPlayerPlantsFolders()) do
+        for _, plant in ipairs(plantsFolder:GetChildren()) do
+            local plantMatches = harvestAllMode or (targetNameSet[normalizeName(plant.Name)] == true)
+            local fruitsContainer = plant:FindFirstChild("Fruits")
+            if fruitsContainer then
+                for _, fruit in ipairs(fruitsContainer:GetChildren()) do
+                    if (plantMatches or (targetNameSet and targetNameSet[normalizeName(fruit.Name)])) and isHarvestableInstance(fruit) then
+                        if not filterFn or filterFn(fruit) then
+                            table.insert(fruitsToCollect, fruit)
+                            if State.discordWebhookEnabled and State.webhookNotifyMutation and #mutatedHarvestedLabels < 8 then
+                                local muts = getFruitDisplayMutations(fruit)
+                                if #muts > 0 then
+                                    local fTitle = (plant.Name or fruit.Name):gsub("%b[]", "")
+                                    table.insert(mutatedHarvestedLabels, "• **" .. fTitle .. "** (" .. table.concat(muts, ", ") .. ")")
+                                end
+                            end
+                        end
+                    end
+                end
+            elseif plantMatches and isHarvestableInstance(plant) then
+                if not filterFn or filterFn(plant) then
+                    table.insert(fruitsToCollect, plant)
+                    if State.discordWebhookEnabled and State.webhookNotifyMutation and #mutatedHarvestedLabels < 8 then
+                        local muts = getFruitDisplayMutations(plant)
+                        if #muts > 0 then
+                            local fTitle = (plant.Name):gsub("%b[]", "")
+                            table.insert(mutatedHarvestedLabels, "• **" .. fTitle .. "** (" .. table.concat(muts, ", ") .. ")")
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #fruitsToCollect == 0 then return 0 end
+    local speedCfg = HARVEST_SPEED_PRESETS[speedPresetName] or HARVEST_SPEED_PRESETS[HARVEST_SPEED_FAST]
+    local stepSize = speedCfg.batchSize or 25
+    local collectedCount = 0
+
+    for i = 1, #fruitsToCollect, stepSize do
+        if not State.scriptAlive or not canCollectWithBackpackCheck() then break end
+        local batch = {}
+        for j = i, math.min(i + stepSize - 1, #fruitsToCollect) do
+            table.insert(batch, fruitsToCollect[j])
+        end
+        pcall(function() collectRemote:FireServer(batch) end)
+        collectedCount = collectedCount + #batch
+        if speedCfg.batchWait <= 0 then
+            task.wait()
+        else
+            task.wait(speedCfg.batchWait)
+        end
+    end
+
+    if collectedCount > 0 and State.discordWebhookEnabled and State.webhookNotifyMutation and #mutatedHarvestedLabels > 0 then
+        sendDiscordWebhook(
+            "🌟 تم قطف فاكهة بتطويرة!",
+            "تم قطف فواكه مطوّرة من المزرعة:\n" .. table.concat(mutatedHarvestedLabels, "\n"),
+            3447003,
+            "mut_harvest",
+            4
+        )
+    end
+    return collectedCount
+end
+
+local function collectFruitsByNameSet(targetNameSet, filterFn, speedPresetName)
+    return collectFruitsWithOptions(targetNameSet, false, filterFn, speedPresetName)
+end
+
+local function hatchReadyEggsOnce(notifyResult)
+    if not State.scriptAlive then return 0 end
+    local ge = getGameEvents()
+    local hatchRemote = ge and (ge:FindFirstChild("Hatch_Egg") or ge:FindFirstChild("HatchEgg") or ge:FindFirstChild("PetEggService"))
+
+    local readyEggs = {}
+    for _, farm in ipairs(getPlayerFarms()) do
+        local imp = farm:FindFirstChild("Important")
+        if imp then
+            local objsPhysical = imp:FindFirstChild("Objects_Physical")
+            for _, child in ipairs(objsPhysical and objsPhysical:GetChildren() or {}) do
+                local attrEgg = child:GetAttribute("EggName") or child:GetAttribute("EggType") or child.Name or ""
+                if string.find(string.lower(attrEgg), "egg", 1, true) then
+                    local _, isReady = extractEggStatusText(child)
+                    if isReady then table.insert(readyEggs, child) end
+                end
+            end
+        end
+    end
+
+    if #readyEggs == 0 then
+        if notifyResult then
+            notifyUser({ Title = "ASH₃ - التفقيس", Content = "لا يوجد بيض جاهز للتفقيس حالياً", Icon = "clock", Duration = 2 })
+        end
+        return 0
+    end
+
+    local hatchedCount = 0
+    for _, eggObj in ipairs(readyEggs) do
+        if not State.scriptAlive then break end
+        if hatchRemote then
+            pcall(function() hatchRemote:FireServer(eggObj) end)
+            pcall(function() hatchRemote:FireServer("HatchEgg", eggObj) end)
+        end
+        local prompt = eggObj:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if prompt and type(fireproximityprompt) == "function" then
+            pcall(function() fireproximityprompt(prompt) end)
+        end
+        hatchedCount = hatchedCount + 1
+        task.wait(0.08)
+    end
+
+    if notifyResult then
+        notifyUser({ Title = "ASH₃ - التفقيس", Content = "تم تفقيس (" .. tostring(hatchedCount) .. ") بيضة جاهزة!", Icon = "sparkles", Duration = 2 })
+    end
+    return hatchedCount
+end
+
+local function harvestMrsClausFruitWithGardenSwitch(fruitName)
+    if not State.scriptAlive or State.isSwitchingGarden or not fruitName or fruitName == "" or not canCollectWithBackpackCheck() then
+        return 0
+    end
+    local isXmas = isChristmasEventFruit(fruitName)
+    local norm = normalizeName(fruitName)
+    local matchSet = { [norm] = true, [norm:gsub("^festive%s+", "")] = true, ["festive " .. norm] = true }
+
+    local function hasPlantInFarm()
+        for _, folder in ipairs(getPlayerPlantsFolders()) do
+            for _, plant in ipairs(folder:GetChildren()) do
+                if matchSet[normalizeName(plant.Name)] then return true end
+            end
+        end
+        return false
+    end
+
+    if hasPlantInFarm() then
+        local directCount = collectFruitsByNameSet(matchSet, nil, State.christmasHarvestSpeed)
+        if not isXmas then task.wait(0.2) switchToChristmasGarden() end
+        return directCount
+    end
+
+    State.isSwitchingGarden = true
+    local collected = 0
+    local ok = pcall(function()
+        if not isXmas then switchToNormalGarden() else switchToChristmasGarden() end
+        local waitStart = os.clock()
+        while State.scriptAlive and (os.clock() - waitStart < 2.2) do
+            if hasPlantInFarm() then break end
+            task.wait(0.15)
+        end
+        task.wait(0.15)
+        collected = collectFruitsByNameSet(matchSet, nil, State.christmasHarvestSpeed)
+        task.wait(0.25)
+    end)
+    if not isXmas then switchToChristmasGarden() task.wait(0.35) end
+    State.isSwitchingGarden = false
+    return ok and collected or 0
+end
+
+local function processMrsClausDelivery(shouldSubmit, notifyIfMissing, forceHarvest)
+    readFromMrsClausRewardBillboard()
+    if State.mrsClausRequiredFruit == "" then
+        if notifyIfMissing then
+            notifyUser({ Title = "ASH₃ - Mrs. Claus", Content = "لم يتم العثور على طلب حالياً", Icon = "alert-circle", Duration = 3 })
+        end
+        return false
+    end
+
+    local matchingTool, matchedWeight = findMatchingFruitTool(State.mrsClausRequiredFruit, State.mrsClausRequiredKg, State.mrsClausRequiredMutation)
+    if not matchingTool and (State.autoHarvestMrsClausFruit or forceHarvest) and canCollectWithBackpackCheck() then
+        if forceHarvest or (os.clock() - State.lastGardenSwitchHarvestTime >= 2.0) then
+            State.lastGardenSwitchHarvestTime = os.clock()
+            harvestMrsClausFruitWithGardenSwitch(State.mrsClausRequiredFruit)
+            task.wait(0.25)
+            matchingTool, matchedWeight = findMatchingFruitTool(State.mrsClausRequiredFruit, State.mrsClausRequiredKg, State.mrsClausRequiredMutation)
+        end
+    end
+
+    if not matchingTool then
+        if notifyIfMissing and (os.clock() - State.lastMissingFruitNotify > 4) then
+            State.lastMissingFruitNotify = os.clock()
+            notifyUser({
+                Title = "ASH₃ - Mrs. Claus",
+                Content = "لم تتوفر فاكهة " .. State.mrsClausRequiredFruit .. " (" .. tostring(State.mrsClausRequiredKg) .. "kg+)",
+                Icon = "search",
+                Duration = 3,
+            })
+        end
+        return false
+    end
+
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum and matchingTool.Parent ~= LocalPlayer.Character then
+        pcall(function() hum:EquipTool(matchingTool) end)
+        task.wait(0.15)
+    end
+
+    if shouldSubmit then
+        fireMrsClausSubmitRemote()
+        clickSubmitHeldFruitDialogOption()
+        task.delay(0.45, function() if State.scriptAlive then readFromMrsClausRewardBillboard() end end)
+    end
+    return true, matchingTool, matchedWeight
+end
+
+local function checkNotificationText(txt)
+    if not State.scriptAlive or type(txt) ~= "string" then return end
+    parseMrsClausBannerText(txt)
+    local lowerTxt = string.lower(txt)
+    if string.find(lowerTxt, "already complete") then
+        local mins, secs = string.match(txt, "%((%d+):(%d+)%)")
+        if mins and secs then
+            State.pauseSubmitUntil = math.max(State.pauseSubmitUntil, os.clock() + ((tonumber(mins) or 0) * 60 + (tonumber(secs) or 0)))
+        else
+            State.pauseSubmitUntil = math.max(State.pauseSubmitUntil, os.clock() + 5)
+        end
+    elseif string.find(lowerTxt, "max backpack space") then
+        markBackpackFull()
+    end
+end
+
+local function hookGuiElement(obj)
+    if not State.scriptAlive then return end
+    if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+        checkNotificationText(obj.Text)
+        trackConnection(obj:GetPropertyChangedSignal("Text"):Connect(function() checkNotificationText(obj.Text) end))
+    end
+end
+
+task.spawn(function()
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui", 15)
+    if not State.scriptAlive or not playerGui then return end
+    for _, desc in ipairs(playerGui:GetDescendants()) do hookGuiElement(desc) end
+    trackConnection(playerGui.DescendantAdded:Connect(hookGuiElement))
+end)
+
+local function isChristmasGiftComplete()
+    if State.cachedCompleteLabel and State.cachedCompleteLabel.Parent then
+        local txt = string.lower(State.cachedCompleteLabel.Text or "")
+        if string.find(txt, "complete") then return true
+        elseif string.find(txt, "/") then State.pauseSubmitUntil = 0 return false end
+    end
+    if os.clock() - State.lastScanTime >= 3 then
+        State.lastScanTime = os.clock()
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("TextLabel") then
+                local gui = obj:FindFirstAncestorWhichIsA("SurfaceGui") or obj:FindFirstAncestorWhichIsA("BillboardGui")
+                if gui then
+                    local txt = string.lower(obj.Text or "")
+                    if string.find(txt, "complete") or string.find(txt, "/ 250") or string.find(txt, "/250") then
+                        for _, sibling in ipairs(gui:GetDescendants()) do
+                            if sibling:IsA("TextLabel") then
+                                local sTxt = string.lower(sibling.Text or "")
+                                if string.find(sTxt, "christmas") or string.find(sTxt, "gift") then
+                                    State.cachedCompleteLabel = obj
+                                    return string.find(txt, "complete") ~= nil
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return os.clock() < State.pauseSubmitUntil
+end
+
+local function buyBatchOnce(targets, isEnabledFn, buyRemoteFn, shopTag)
+    if not State.scriptAlive or #targets == 0 then return 0 end
+    local sent = 0
+    for _, itemName in ipairs(targets) do
+        if not State.scriptAlive or (isEnabledFn and not isEnabledFn()) then break end
+        sent = sent + 1
+        task.spawn(function() pcall(function() buyRemoteFn(itemName) end) end)
+    end
+    if sent > 0 and State.discordWebhookEnabled and State.webhookNotifyBuy and shopTag then
+        local previewItems = {}
+        for idx = 1, math.min(#targets, 6) do table.insert(previewItems, targets[idx]) end
+        local suffix = (#targets > 6) and (" و +" .. tostring(#targets - 6) .. " عناصر أخرى") or ""
+        sendDiscordWebhook(
+            "🛒 شراء تلقائي (" .. shopTag .. ")",
+            "العناصر المحددة (" .. tostring(sent) .. "):\n**" .. table.concat(previewItems, "**, **") .. "**" .. suffix,
+            5763719,
+            "buy_" .. shopTag,
+            8
+        )
+    end
+    return sent
+end
+
+local function buildSpecificFruitSet()
+    local set = {}
+    for _, name in ipairs(extractSelectedList(State.selectedSpecificFruits, Lists.AllFruits, false)) do
+        local norm = normalizeName(name)
+        if norm ~= "" then set[norm] = true end
+    end
+    local typed = normalizeName(State.customFruitName)
+    if typed ~= "" then set[typed] = true end
+    return set
+end
+
+local function doesFruitMatchHarvestFilter(fruit)
+    if State.harvestMinWeight > 0 then
+        local w = getFruitWorldWeight(fruit)
+        if w > 0 and w < State.harvestMinWeight then return false end
+    end
+    local arr, seen = normalizeDropdownSelection(State.selectedTakeMutations)
+    if seen[SELECT_ALL_LABEL] or #arr == 0 then return true end
+    local activeMuts = getFruitActiveMutations(fruit)
+    if seen[NO_MUTATION_LABEL] and not next(activeMuts) then return true end
+    for _, m in ipairs(arr) do
+        local lm = normalizeName(m)
+        if activeMuts[lm] or activeMuts[lm:gsub("%s+", "")] then return true end
+    end
+    return false
+end
+
+local function shovelMatchingFruitsOnce(notifyResult)
+    if not State.scriptAlive then return 0 end
+    local ge = getGameEvents()
+    local removeRemote = ge and ge:FindFirstChild("Remove_Item")
+    if not removeRemote then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "لم يتم العثور على ريموت Remove_Item!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+    local targetFruitSet = {}
+    for _, name in ipairs(extractSelectedList(State.selectedShovelFruits, Lists.AllFruits, false)) do
+        local norm = normalizeName(name)
+        if norm ~= "" then targetFruitSet[norm] = true end
+    end
+    local typed = normalizeName(State.customShovelFruitName)
+    if typed ~= "" then targetFruitSet[typed] = true end
+    if not next(targetFruitSet) then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "اختر الفاكهة أولاً من القائمة!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+
+    local mArr, mSeen = normalizeDropdownSelection(State.selectedShovelMutations)
+    local hasAllMuts = mSeen[SELECT_ALL_LABEL] == true
+    if not hasAllMuts and #mArr == 0 then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "اختر التطويرة المستهدفة أولاً!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+
+    local targets = {}
+    for _, plantsFolder in ipairs(getPlayerPlantsFolders()) do
+        for _, plant in ipairs(plantsFolder:GetChildren()) do
+            if targetFruitSet[normalizeName(plant.Name)] then
+                local fc = plant:FindFirstChild("Fruits")
+                for _, fruit in ipairs(fc and fc:GetChildren() or { plant }) do
+                    if fruit:IsA("Model") or fruit:IsA("BasePart") then
+                        local wOk = true
+                        if State.shovelMaxWeight > 0 then
+                            local w = getFruitWorldWeight(fruit)
+                            if w > State.shovelMaxWeight then wOk = false end
+                        end
+                        if wOk then
+                            local active = getFruitActiveMutations(fruit)
+                            local matched = hasAllMuts or (mSeen[NO_MUTATION_LABEL] and not next(active))
+                            if not matched then
+                                for _, m in ipairs(mArr) do
+                                    local lm = normalizeName(m)
+                                    if active[lm] or active[lm:gsub("%s+", "")] then matched = true break end
+                                end
+                            end
+                            local okRule = (State.autoShovelCondition == SHOVEL_COND_WITHOUT) and (not matched) or matched
+                            if okRule then table.insert(targets, fruit) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #targets == 0 then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "لا توجد فواكه مطابقة حالياً", Icon = "search", Duration = 2 }) end
+        return 0
+    end
+
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    for _, container in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") and string.find(string.lower(child.Name), "shovel", 1, true) then
+                    if hum and child.Parent ~= LocalPlayer.Character then pcall(function() hum:EquipTool(child) end) task.wait(0.06) end
+                    break
+                end
+            end
+        end
+    end
+
+    local removedCount = 0
+    for idx, fruitInst in ipairs(targets) do
+        if not State.scriptAlive then break end
+        if fruitInst and fruitInst.Parent and pcall(function() removeRemote:FireServer(fruitInst) end) then
+            removedCount = removedCount + 1
+            if idx % 10 == 0 then task.wait(0.04) end
+        end
+    end
+    if notifyResult then
+        notifyUser({ Title = "ASH₃ - الجرافة", Content = "تم حذف (" .. tostring(removedCount) .. ") فاكهة مطابقة!", Icon = "trash-2", Duration = 2 })
+    end
+    return removedCount
+end
+
+local function getFarmSoilParts()
+    local parts = {}
+    for _, farm in ipairs(getPlayerFarms()) do
+        local important = farm:FindFirstChild("Important")
+        if important then
+            local plantLocs = important:FindFirstChild("Plant_Locations")
+            if plantLocs then
+                for _, obj in ipairs(plantLocs:GetDescendants()) do
+                    if obj:IsA("BasePart") then table.insert(parts, obj) end
+                end
+            end
+            if #parts == 0 then
+                for _, obj in ipairs(important:GetDescendants()) do
+                    if obj:IsA("BasePart") then
+                        local n = string.lower(obj.Name)
+                        if string.find(n, "can_plant", 1, true) or string.find(n, "dirt", 1, true) or string.find(n, "soil", 1, true) then
+                            table.insert(parts, obj)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return parts
+end
+
+local function getPlantingPosition(mode)
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if mode == PLANT_MODE_RANDOM then
+        local soilParts = getFarmSoilParts()
+        if #soilParts > 0 then
+            local chosen = soilParts[math.random(1, #soilParts)]
+            local halfX = math.max(0.5, (chosen.Size.X * 0.5) - 0.8)
+            local halfZ = math.max(0.5, (chosen.Size.Z * 0.5) - 0.8)
+            return Vector3.new(
+                chosen.Position.X + (math.random() * 2 - 1) * halfX,
+                chosen.Position.Y + (chosen.Size.Y * 0.5),
+                chosen.Position.Z + (math.random() * 2 - 1) * halfZ
+            )
+        end
+        local basePos = hrp and hrp.Position or Vector3.new(0, 3, 0)
+        return Vector3.new(basePos.X + math.random(-16, 16), 0.1355257, basePos.Z + math.random(-16, 16))
+    end
+    if not hrp then return nil end
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = { char }
+    local rayResult = workspace:Raycast(hrp.Position + Vector3.new(0, 1, 0), Vector3.new(0, -15, 0), rayParams)
+    if rayResult then return Vector3.new(hrp.Position.X, rayResult.Position.Y, hrp.Position.Z) end
+    local soilParts = getFarmSoilParts()
+    local fallbackY = (#soilParts > 0) and (soilParts[1].Position.Y + soilParts[1].Size.Y * 0.5) or 0.1355257
+    return Vector3.new(hrp.Position.X, fallbackY, hrp.Position.Z)
+end
+
+local function plantSelectedSeedsOnce(notifyResult)
+    if not State.scriptAlive then return 0 end
+    local ge = getGameEvents()
+    local plantRemote = ge and ge:FindFirstChild("Plant_RE")
+    if not plantRemote then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الزراعة", Content = "لم يتم العثور على ريموت الزراعة Plant_RE!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+
+    local targetSet = {}
+    for _, name in ipairs(extractSelectedList(State.selectedPlantFruits, Lists.AllFruits, false)) do
+        local norm = normalizeName(name)
+        if norm ~= "" then targetSet[norm] = true end
+    end
+    local typed = normalizeName(State.customPlantFruitName):gsub("%s+seed$", "")
+    if typed ~= "" then targetSet[typed] = true end
+    if not next(targetSet) then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الزراعة", Content = "اختر البذور للزراعة أولاً!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+
+    local matches, seenTools = {}, {}
+    for _, container in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") and not seenTools[child] then
+                    local rawName = child.Name or ""
+                    local plantVal = child:FindFirstChild("Plant_Name")
+                    local attrPlant = child:GetAttribute("Plant_Name") or child:GetAttribute("Seed")
+                    local isSeed = (plantVal ~= nil) or (type(attrPlant) == "string" and attrPlant ~= "") or (string.find(string.lower(rawName), "seed", 1, true) ~= nil)
+                    if isSeed then
+                        local pn = (plantVal and plantVal:IsA("StringValue") and plantVal.Value ~= "" and plantVal.Value)
+                            or (type(attrPlant) == "string" and attrPlant ~= "" and attrPlant)
+                            or rawName:gsub("%b[]", ""):gsub("%s*[xX]%d+%s*$", ""):gsub("%s+[Ss]eed%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                        if pn ~= "" and targetSet[normalizeName(pn)] then
+                            seenTools[child] = true
+                            table.insert(matches, { tool = child, plantName = pn })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #matches == 0 then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الزراعة", Content = "لا توجد بذور مطابقة في حقيبتك!", Icon = "search", Duration = 2 }) end
+        return 0
+    end
+
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    local plantedCount = 0
+    for _, entry in ipairs(matches) do
+        if not State.scriptAlive then break end
+        local speedCfg = PLANT_SPEED_PRESETS[State.autoPlantSpeed] or PLANT_SPEED_PRESETS[PLANT_SPEED_MEDIUM]
+        local pos = getPlantingPosition(State.autoPlantMode)
+        if pos then
+            if hum and entry.tool and entry.tool.Parent ~= LocalPlayer.Character then
+                pcall(function() hum:EquipTool(entry.tool) end)
+                if speedCfg.equipWait > 0.015 then task.wait(speedCfg.equipWait) end
+            end
+            if pcall(function() plantRemote:FireServer(pos, entry.plantName) end) then plantedCount = plantedCount + 1 end
+            if speedCfg.betweenSeeds <= 0.015 then task.wait() else task.wait(speedCfg.betweenSeeds) end
+        end
+    end
+
+    if notifyResult then
+        notifyUser({
+            Title = "ASH₃ - الزراعة",
+            Content = plantedCount > 0 and ("تمت زراعة (" .. tostring(plantedCount) .. ") بذرة بنجاح!") or "تعذّر تحديد موقع الزراعة",
+            Icon = "sprout",
+            Duration = 2,
+        })
+    end
+    return plantedCount
+end
+
+local function submitAllChristmasFruits()
+    if not State.scriptAlive or isChristmasGiftComplete() then return false end
+    pcall(function()
+        local ge = getGameEvents()
+        ge.Events.Christmas2026Event.ChristmasGiftV2_SubmitAll:FireServer()
+    end)
+    return true
+end
+
+-- [10] الحلقات الخلفية
+task.spawn(function()
+    while State.scriptAlive do
+        pcall(updateFruitEspPass)
+        pcall(updateEggEspPass)
+        pcall(updateAutomaticStatusCard)
+        task.wait(0.45)
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        readFromMrsClausRewardBillboard()
+        if State.autoMrsClausSubmitEnabled and (os.clock() - State.lastMrsClausSubmitTime >= 0.9) then
+            State.lastMrsClausSubmitTime = os.clock()
+            processMrsClausDelivery(true, false, false)
+        end
+        task.wait(0.35)
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoPlantEnabled then
+            plantSelectedSeedsOnce(false)
+            local speedCfg = PLANT_SPEED_PRESETS[State.autoPlantSpeed] or PLANT_SPEED_PRESETS[PLANT_SPEED_MEDIUM]
+            if speedCfg.loopWait <= 0.025 then task.wait() else task.wait(speedCfg.loopWait) end
+        else
+            task.wait(0.2)
+        end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoShovelEnabled then shovelMatchingFruitsOnce(false) task.wait(0.4) else task.wait(0.25) end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoHatchEggsEnabled then hatchReadyEggsOnce(false) task.wait(1.0) else task.wait(0.4) end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoFavoriteEnabled then autoFavoriteMatchingToolsOnce(false) end
+        if State.autoSellIntervalEnabled and (os.clock() - State.lastIntervalSellTime >= State.autoSellIntervalSecs) then
+            State.lastIntervalSellTime = os.clock()
+            sellInventoryFruits()
+        end
+        if State.isBackpackFull and State.autoSellOnFullEnabled then
+            local sold = sellInventoryFruits()
+            if State.scriptAlive and sold then
+                notifyUser({ Title = "ASH₃ - البيع التلقائي", Content = "تم بيع الفواكه لامتلاء الشنطة!", Icon = "coins", Duration = 2 })
+            end
+        end
+        if State.autoTakeChristmasEnabled or State.autoTakeSpecificEnabled or State.autoHarvestAllEnabled then
+            if not canCollectWithBackpackCheck() then
+                if State.autoSellOnFullEnabled then
+                    sellInventoryFruits()
+                elseif not State.notifiedBackpackFull then
+                    State.notifiedBackpackFull = true
+                    notifyUser({ Title = "ASH₃ - الشنطة ممتلئة", Content = "الشنطة فل! تم إيقاف القطف مؤقتاً حتى تفضى", Icon = "pause", Duration = 3 })
+                end
+            else
+                if State.notifiedBackpackFull then
+                    State.notifiedBackpackFull = false
+                    notifyUser({ Title = "ASH₃ - الشنطة", Content = "فضت الشنطة! تم استئناف القطف تلقائياً", Icon = "play", Duration = 2 })
+                end
+                if State.autoTakeChristmasEnabled then
+                    collectFruitsByNameSet(Lists.ChristmasFruitSet, nil, State.christmasHarvestSpeed)
+                end
+                if State.autoHarvestAllEnabled and canCollectWithBackpackCheck() then
+                    collectFruitsWithOptions(nil, true, doesFruitMatchHarvestFilter, State.harvestSpeed)
+                elseif State.autoTakeSpecificEnabled and canCollectWithBackpackCheck() then
+                    local targetSet = buildSpecificFruitSet()
+                    if next(targetSet) then
+                        collectFruitsWithOptions(targetSet, false, doesFruitMatchHarvestFilter, State.harvestSpeed)
+                    end
+                end
+            end
+        else
+            State.notifiedBackpackFull = false
+        end
+
+        local nextWait = 0.25
+        if State.autoTakeChristmasEnabled then
+            local cCfg = HARVEST_SPEED_PRESETS[State.christmasHarvestSpeed] or HARVEST_SPEED_PRESETS[HARVEST_SPEED_FAST]
+            nextWait = math.min(nextWait, cCfg.loopWait)
+        end
+        if State.autoTakeSpecificEnabled or State.autoHarvestAllEnabled then
+            local nCfg = HARVEST_SPEED_PRESETS[State.harvestSpeed] or HARVEST_SPEED_PRESETS[HARVEST_SPEED_FAST]
+            nextWait = math.min(nextWait, nCfg.loopWait)
+        end
+        if nextWait <= 0.03 then
+            task.wait()
+        else
+            task.wait(nextWait)
+        end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoBuyEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedSeeds, Lists.ChristmasSeeds, State.buyAllSeeds), function() return State.autoBuyEnabled end, function(n) fireGameRemote("BuyEventShopStock", n, "Christmas Seeds Shop") end, "Christmas Seeds Shop")
+        end
+        if State.autoBuyJingleEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedJingleItems, Lists.JingleBellsItems, State.buyAllJingle), function() return State.autoBuyJingleEnabled end, function(n) fireGameRemote("BuyEventShopStock", n, "Jingle Bells Shop") end, "Jingle Bells Shop")
+        end
+        if State.autoBuyShopSeedEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedShopSeeds, Lists.ShopSeeds, State.buyAllShopSeeds), function() return State.autoBuyShopSeedEnabled end, function(n) fireGameRemote("BuySeedStock", "Shop", n) end, "Seed Shop")
+        end
+        if State.autoBuyGearEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedGears, Lists.GearItems, State.buyAllGear), function() return State.autoBuyGearEnabled end, function(n) fireGameRemote("BuyGearStock", n) end, "Gear Shop")
+        end
+        if State.autoBuyEggEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedEggs, Lists.PetEggs, State.buyAllEggs), function() return State.autoBuyEggEnabled end, function(n) fireGameRemote("BuyPetEgg", n) end, "Pet Egg Shop")
+        end
+        if State.autoSubmitEnabled then
+            if isChristmasGiftComplete() then
+                if not State.notifiedComplete then
+                    State.notifiedComplete = true
+                    notifyUser({ Title = "ASH₃ - الحدث", Content = "وصل Complete! تم إيقاف التسليم مؤقتاً", Icon = "pause", Duration = 3 })
+                end
+            else
+                if State.notifiedComplete then
+                    State.notifiedComplete = false
+                    notifyUser({ Title = "ASH₃ - الحدث", Content = "بدأت هدية جديدة! تم استئناف التسليم", Icon = "play", Duration = 2 })
+                end
+                submitAllChristmasFruits()
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- [11] إنشاء النافذة ودالة التنظيف
+UI.Window = WindUI:CreateWindow({
+    Title = "ASH₃",
+    Icon = State.currentLogo,
+    Author = "Grow a Garden",
+    Folder = "ASH3_GrowAGarden",
+    Size = UDim2.fromOffset(480, 320),
+    Transparent = true,
+    Theme = State.currentTheme,
+    Resizable = true,
+    SideBarWidth = 165,
+})
+
+pcall(function() UI.Window:EditOpenButton({ Enabled = false }) end)
+createFloatingLogoToggle()
+
+local function cleanupScriptInstance()
+    saveConfigNow()
+    State.scriptAlive = false
+    State.autoBuyEnabled, State.autoBuyJingleEnabled = false, false
+    State.autoBuyShopSeedEnabled, State.autoBuyGearEnabled, State.autoBuyEggEnabled = false, false, false
+    State.autoSubmitEnabled, State.autoMrsClausSubmitEnabled, State.autoHarvestMrsClausFruit = false, false, false
+    State.autoPlantEnabled, State.autoShovelEnabled, State.autoHatchEggsEnabled = false, false, false
+    State.autoTakeChristmasEnabled, State.autoTakeSpecificEnabled, State.autoHarvestAllEnabled = false, false, false
+    State.autoFavoriteEnabled, State.autoSellOnFullEnabled, State.autoSellIntervalEnabled = false, false, false
+    State.fruitEspEnabled, State.eggEspEnabled, State.noclipEnabled = false, false, false
+    UI.hookedRewardInner = nil
+
+    clearAllFruitEsp()
+    clearAllEggEsp()
+    if State.hideOtherFarmsEnabled then pcall(applyHideOtherFarmsState, false) end
+
+    for _, conn in ipairs(State.activeConnections) do pcall(function() conn:Disconnect() end) end
+    table.clear(State.activeConnections)
+
+    if UI.floatingToggleGui then pcall(function() UI.floatingToggleGui:Destroy() end) UI.floatingToggleGui = nil end
+    if UI.weatherLayerFrame then pcall(function() UI.weatherLayerFrame:Destroy() end) UI.weatherLayerFrame = nil end
+    pcall(function() UI.Window:Destroy() end)
+    if env.ASH3_Cleanup == cleanupScriptInstance then env.ASH3_Cleanup = nil end
+end
+env.ASH3_Cleanup = cleanupScriptInstance
+
+local function applyEventTheme(themeName)
+    if themeName ~= "Christmas" and themeName ~= "Fall" then
+        themeName = "Christmas"
+    end
+    State.currentTheme = themeName
+    State.currentLogo = (themeName == "Fall") and FALL_LOGO or CHRISTMAS_LOGO
+    registerThemesWithAccent(State.useCustomAccent and State.selectedAccentColor or nil)
+    WindUI:SetTheme(themeName)
+    pcall(function() UI.Window:SetIcon(State.currentLogo) end)
+    if UI.themeDropdown and type(UI.themeDropdown.Select) == "function" then
+        pcall(function() UI.themeDropdown:Select(themeName) end)
+    end
+    setupBackgroundWeatherEffect()
+    refreshAllLogos()
+    updateAutomaticStatusCard()
+    task.delay(0.15, function()
+        refreshAllLogos()
+        setupBackgroundWeatherEffect()
+    end)
+    scheduleAutoSave()
+end
+
+refreshAllLogos()
+task.delay(0.25, function()
+    refreshAllLogos()
+    setupBackgroundWeatherEffect()
+    readFromMrsClausRewardBillboard()
+    updateAutomaticStatusCard()
+    if State.fpsBoostEnabled then applyFpsBoostState(true) end
+    if State.hideOtherFarmsEnabled then applyHideOtherFarmsState(true) end
+end)
+
+-- =========================================================================
+--  [1] تبويب تلقائي | Automatic
+-- =========================================================================
+local AutomaticTab = UI.Window:Tab({
+    Title = "تلقائي | Automatic",
+    Icon = "sprout",
+})
+
+UI.automaticStatusParagraph = AutomaticTab:Paragraph({
+    Title = "حالة المزرعة والحقيبة",
+    Desc = "الحقيبة: 0 عنصر | الثيم: " .. State.currentTheme .. "\nالنشط: متوقف حالياً",
+})
+
+AutomaticTab:Section({ Title = "القطف التلقائي (Auto Harvest)" })
+
+AutomaticTab:Dropdown({
+    Title = "سرعة قطف الفواكه العادية (Harvest Speed)",
+    Desc = "اختر سرعة القطف المناسبة لجهازك (متوسط / سريع / سريع جداً)",
+    Values = { HARVEST_SPEED_MEDIUM, HARVEST_SPEED_FAST, HARVEST_SPEED_VERY_FAST },
+    Value = State.harvestSpeed,
+    Callback = function(rawSpeed)
+        local speedChoice = normalizeSingleChoice(rawSpeed)
+        if speedChoice and HARVEST_SPEED_PRESETS[speedChoice] then
+            State.harvestSpeed = speedChoice
+            scheduleAutoSave()
+            updateAutomaticStatusCard()
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "قطف جميع الفواكه الناضجة تلقائياً (Harvest All)",
+    Desc = "يقطف كل الفواكه الجاهزة في المزرعة (ويحترم فلتر الوزن والتطويرة)",
+    Value = State.autoHarvestAllEnabled,
+    Callback = function(state)
+        State.autoHarvestAllEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر الفواكه المحددة",
+    Desc = "اختر فاكهة أو أكثر (" .. tostring(#Lists.AllFruits) .. " فاكهة + Select All)",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedSpecificFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedSpecificFruits = selected end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر التطويرات (Mutations)",
+    Desc = "حدد التطويرات المطلوبة (أو Select All / بدون تطويرة)",
+    BaseItems = Lists.AllMutations,
+    InitialValue = State.selectedTakeMutations,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedTakeMutations = selected end,
+})
+
+AutomaticTab:Slider({
+    Title = "الحد الأدنى لوزن القطف (Min Weight kg)",
+    Step = 0.5,
+    Value = { Min = 0, Max = 200, Default = State.harvestMinWeight },
+    Callback = function(v) State.harvestMinWeight = v scheduleAutoSave() end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفعيل القطف للفواكه المحددة (Auto Harvest Selected)",
+    Desc = "يقطف الفواكه المطابقة لاختيارك وتطويرتك ووزنك تلقائياً",
+    Value = State.autoTakeSpecificEnabled,
+    Callback = function(state)
+        State.autoTakeSpecificEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - القطف", Content = state and "تم تشغيل القطف التلقائي" or "تم إيقاف القطف التلقائي", Icon = state and "check" or "x", Duration = 2 })
+        end
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "قطف الفواكه المطابقة الآن",
+    Desc = "يقطف الفواكه الناضجة المطابقة فوراً",
+    Callback = function()
+        if not canCollectWithBackpackCheck() then
+            notifyUser({ Title = "ASH₃ - الشنطة ممتلئة", Content = "الشنطة فل! فضّها أولاً", Icon = "alert-circle", Duration = 2 })
+            return
+        end
+        if State.autoHarvestAllEnabled then
+            local count = collectFruitsWithOptions(nil, true, doesFruitMatchHarvestFilter, State.harvestSpeed)
+            notifyUser({ Title = "ASH₃ - القطف", Content = count > 0 and ("تم قطف (" .. tostring(count) .. ") فاكهة!") or "لا توجد فواكه جاهزة", Icon = "sprout", Duration = 2 })
+            return
+        end
+        local targetSet = buildSpecificFruitSet()
+        if not next(targetSet) then
+            notifyUser({ Title = "ASH₃ - القطف", Content = "اختر فاكهة واحدة على الأقل أو فعّل Harvest All!", Icon = "alert-circle", Duration = 2 })
+            return
+        end
+        local count = collectFruitsWithOptions(targetSet, false, doesFruitMatchHarvestFilter, State.harvestSpeed)
+        notifyUser({ Title = "ASH₃ - القطف", Content = count > 0 and ("تم قطف (" .. tostring(count) .. ") فاكهة!") or "لا توجد فواكه جاهزة مطابقة", Icon = "sprout", Duration = 2 })
+    end,
+})
+
+AutomaticTab:Input({
+    Title = "إضافة فاكهة بالاسم (اختياري)",
+    Placeholder = "مثال: Tomato",
+    Value = State.customFruitName,
+    Callback = function(text) State.customFruitName = text or "" scheduleAutoSave() end,
+})
+
+AutomaticTab:Section({ Title = "التفضيل التلقائي (Auto Favorite - حماية من البيع)" })
+
+AutomaticTab:Toggle({
+    Title = "تفعيل التفضيل التلقائي (Auto Favorite)",
+    Desc = "يقفل الفواكه النادرة أو الثقيلة تلقائياً حتى لا يبيعها Auto Sell",
+    Value = State.autoFavoriteEnabled,
+    Callback = function(state)
+        State.autoFavoriteEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if state and not State.isInitializingUI then
+            autoFavoriteMatchingToolsOnce(true)
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفضيل الفواكه المطوّرة تلقائياً (Mutated Fruits)",
+    Value = State.autoFavoriteMutated,
+    Callback = function(state) State.autoFavoriteMutated = state scheduleAutoSave() end,
+})
+
+AutomaticTab:Slider({
+    Title = "تفضيل الفواكه الأثقل من (Min Weight kg)",
+    Step = 1,
+    Value = { Min = 0, Max = 200, Default = State.autoFavoriteMinWeight },
+    Callback = function(v) State.autoFavoriteMinWeight = v scheduleAutoSave() end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "فواكه إضافية للتفضيل الدائم",
+    Desc = "أي فاكهة تختارها هنا سيتم قفلها تلقائياً عند دخول الحقيبة",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedFavoriteFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedFavoriteFruits = selected end,
+})
+
+AutomaticTab:Button({
+    Title = "تفضيل الفواكه المطابقة الآن (Favorite Now)",
+    Callback = function() autoFavoriteMatchingToolsOnce(true) end,
+})
+
+AutomaticTab:Section({ Title = "البيع التلقائي (Auto Sell)" })
+
+AutomaticTab:Toggle({
+    Title = "تفعيل أوتو سيل عند امتلاء الشنطة (Auto Sell on Full)",
+    Desc = "يبيع الفواكه تلقائياً عند امتلاء الشنطة ثم يواصل القطف",
+    Value = State.autoSellOnFullEnabled,
+    Callback = function(state)
+        State.autoSellOnFullEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if state and State.isBackpackFull and not State.isInitializingUI then
+            task.spawn(function()
+                if sellInventoryFruits() and State.scriptAlive then
+                    notifyUser({ Title = "ASH₃ - أوتو سيل", Content = "تم بيع الفواكه وتفريغ الشنطة!", Icon = "coins", Duration = 2 })
+                end
+            end)
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "البيع التلقائي الدوري (Auto Sell Timer)",
+    Desc = "يبيع الفواكه تلقائياً كل مدة زمنية محددة حتى قبل امتلاء الشنطة",
+    Value = State.autoSellIntervalEnabled,
+    Callback = function(state)
+        State.autoSellIntervalEnabled = state
+        State.lastIntervalSellTime = os.clock()
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+AutomaticTab:Slider({
+    Title = "مدة البيع الدوري (بالثواني)",
+    Step = 5,
+    Value = { Min = 5, Max = 120, Default = State.autoSellIntervalSecs },
+    Callback = function(v) State.autoSellIntervalSecs = v scheduleAutoSave() end,
+})
+
+AutomaticTab:Button({
+    Title = "بيع جميع الفواكه الآن (Sell All)",
+    Desc = "يبيع كل الفواكه غير المفضلة الموجودة في حقيبتك فوراً",
+    Callback = function()
+        task.spawn(function()
+            local sold = sellInventoryFruits()
+            if State.scriptAlive then
+                notifyUser({ Title = "ASH₃ - أوتو سيل", Content = sold and "تم بيع جميع الفواكه!" or "لا توجد فواكه للبيع", Icon = "coins", Duration = 2 })
+            end
+        end)
+    end,
+})
+
+AutomaticTab:Section({ Title = "الزراعة التلقائية (Auto Plant)" })
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر البذور للزراعة",
+    Desc = "اختر البذور التي تريد زراعتها تلقائياً من حقيبتك",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedPlantFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedPlantFruits = selected end,
+})
+
+AutomaticTab:Dropdown({
+    Title = "مكان الزراعة",
+    Desc = "تحت قدميك مباشرة أو في مكان عشوائي بالمزرعة",
+    Values = { PLANT_MODE_UNDER_PLAYER, PLANT_MODE_RANDOM },
+    Value = State.autoPlantMode,
+    Callback = function(rawMode)
+        local mode = normalizeSingleChoice(rawMode)
+        if mode == PLANT_MODE_UNDER_PLAYER or mode == PLANT_MODE_RANDOM then
+            State.autoPlantMode = mode
+            scheduleAutoSave()
+        end
+    end,
+})
+
+AutomaticTab:Dropdown({
+    Title = "سرعة الزراعة",
+    Desc = "اختر سرعة الزراعة المناسبة لجهازك",
+    Values = { PLANT_SPEED_SLOW, PLANT_SPEED_MEDIUM, PLANT_SPEED_FAST, PLANT_SPEED_VERY_FAST },
+    Value = State.autoPlantSpeed,
+    Callback = function(rawSpeed)
+        local speedChoice = normalizeSingleChoice(rawSpeed)
+        if speedChoice and PLANT_SPEED_PRESETS[speedChoice] then
+            State.autoPlantSpeed = speedChoice
+            scheduleAutoSave()
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفعيل الزراعة التلقائية (Auto Plant)",
+    Desc = "يزرع البذور المختارة تلقائياً بالمكان والسرعة المحددة",
+    Value = State.autoPlantEnabled,
+    Callback = function(state)
+        State.autoPlantEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - الزراعة", Content = state and "تم تشغيل الزراعة التلقائية" or "تم إيقاف الزراعة التلقائية", Icon = state and "sprout" or "x", Duration = 2 })
+        end
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "زرع البذور المحددة الآن",
+    Desc = "يزرع البذور المتوفرة في حقيبتك دفعة واحدة",
+    Callback = function() task.spawn(function() plantSelectedSeedsOnce(true) end) end,
+})
+
+AutomaticTab:Input({
+    Title = "إضافة بذرة بالاسم (اختياري)",
+    Placeholder = "مثال: Tomato",
+    Value = State.customPlantFruitName,
+    Callback = function(text) State.customPlantFruitName = text or "" scheduleAutoSave() end,
+})
+
+AutomaticTab:Section({ Title = "الجرافة التلقائية (Auto Shovel)" })
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر الفواكه للحذف",
+    Desc = "حدد الفواكه التي تريد إزالة ثمارها بالجرافة",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedShovelFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedShovelFruits = selected end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر التطويرة المستهدفة",
+    Desc = "حدد التطويرة المشمولة بشرط الحذف",
+    BaseItems = Lists.AllMutations,
+    InitialValue = State.selectedShovelMutations,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedShovelMutations = selected end,
+})
+
+AutomaticTab:Dropdown({
+    Title = "شرط الحذف بالجرافة",
+    Desc = "حذف الفواكه بالتطويرة المختارة أو حذف ما عداها",
+    Values = { SHOVEL_COND_HAS, SHOVEL_COND_WITHOUT },
+    Value = State.autoShovelCondition,
+    Callback = function(rawCond)
+        local cond = normalizeSingleChoice(rawCond)
+        if cond == SHOVEL_COND_HAS or cond == SHOVEL_COND_WITHOUT then
+            State.autoShovelCondition = cond
+            scheduleAutoSave()
+        end
+    end,
+})
+
+AutomaticTab:Slider({
+    Title = "حذف الثمار الأصغر من (Max Weight kg • 0 = الكل)",
+    Step = 0.5,
+    Value = { Min = 0, Max = 200, Default = State.shovelMaxWeight },
+    Callback = function(v) State.shovelMaxWeight = v scheduleAutoSave() end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفعيل الحذف التلقائي بالجرافة (Auto Shovel)",
+    Desc = "يزيل الثمار المطابقة لشرط الحذف تلقائياً",
+    Value = State.autoShovelEnabled,
+    Callback = function(state)
+        State.autoShovelEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - الجرافة", Content = state and "تم تشغيل الجرافة التلقائية" or "تم إيقاف الجرافة التلقائية", Icon = state and "trash-2" or "x", Duration = 2 })
+        end
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "حذف الفواكه المحددة الآن",
+    Desc = "يزيل الثمار المطابقة للاختيار والتطويرة فوراً",
+    Callback = function() task.spawn(function() shovelMatchingFruitsOnce(true) end) end,
+})
+
+AutomaticTab:Input({
+    Title = "إضافة فاكهة للحذف بالاسم (اختياري)",
+    Placeholder = "مثال: Tomato",
+    Value = State.customShovelFruitName,
+    Callback = function(text) State.customShovelFruitName = text or "" scheduleAutoSave() end,
+})
+
+AutomaticTab:Section({ Title = "تفقيس البيض التلقائي (Auto Hatch Eggs)" })
+
+AutomaticTab:Toggle({
+    Title = "تفعيل تفقيس البيض الجاهز تلقائياً (Auto Hatch)",
+    Desc = "يفقس أي بيضة ينتهي مؤقتها في مزرعتك تلقائياً",
+    Value = State.autoHatchEggsEnabled,
+    Callback = function(state)
+        State.autoHatchEggsEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "تفقيس البيض الجاهز الآن (Hatch Ready Now)",
+    Callback = function() task.spawn(function() hatchReadyEggsOnce(true) end) end,
+})
+
+-- =========================================================================
+--  [2] المتاجر | Shops
+-- =========================================================================
+local ShopsTab = UI.Window:Tab({
+    Title = "المتاجر | Shops",
+    Icon = "shopping-cart",
+})
+
+ShopsTab:Section({ Title = "متجر البذور (Seed Shop)" })
+createSelectAllDropdown(ShopsTab, { Title = "اختر البذور", Desc = "حدد البذور المراد شراؤها من المتجر", BaseItems = Lists.ShopSeeds, InitialValue = State.selectedShopSeeds, SearchBarEnabled = true, OnChanged = function(s) State.selectedShopSeeds = s end })
+ShopsTab:Toggle({ Title = "تفعيل الشراء التلقائي للبذور", Value = State.autoBuyShopSeedEnabled, Callback = function(s) State.autoBuyShopSeedEnabled = s scheduleAutoSave() end })
+ShopsTab:Toggle({ Title = "شراء جميع البذور تلقائياً (Buy All)", Value = State.buyAllShopSeeds, Callback = function(s) State.buyAllShopSeeds = s scheduleAutoSave() end })
+ShopsTab:Button({
+    Title = "شراء البذور المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedShopSeeds, Lists.ShopSeeds, State.buyAllShopSeeds)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - المتاجر", Content = "اختر بذرة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuySeedStock", "Shop", n) end, "Seed Shop")
+        notifyUser({ Title = "ASH₃ - المتاجر", Content = "تم طلب شراء (" .. tostring(sent) .. ") بذرة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+ShopsTab:Section({ Title = "متجر الأدوات (Gear Shop)" })
+createSelectAllDropdown(ShopsTab, { Title = "اختر الأدوات", Desc = "الرشاشات والأدوات المساعدة للمزرعة", BaseItems = Lists.GearItems, InitialValue = State.selectedGears, SearchBarEnabled = true, OnChanged = function(s) State.selectedGears = s end })
+ShopsTab:Toggle({ Title = "تفعيل الشراء التلقائي للأدوات", Value = State.autoBuyGearEnabled, Callback = function(s) State.autoBuyGearEnabled = s scheduleAutoSave() end })
+ShopsTab:Toggle({ Title = "شراء جميع الأدوات تلقائياً (Buy All)", Value = State.buyAllGear, Callback = function(s) State.buyAllGear = s scheduleAutoSave() end })
+ShopsTab:Button({
+    Title = "شراء الأدوات المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedGears, Lists.GearItems, State.buyAllGear)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - المتاجر", Content = "اختر أداة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyGearStock", n) end, "Gear Shop")
+        notifyUser({ Title = "ASH₃ - المتاجر", Content = "تم طلب شراء (" .. tostring(sent) .. ") أداة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+ShopsTab:Section({ Title = "متجر البيض (Pet Egg Shop)" })
+createSelectAllDropdown(ShopsTab, { Title = "اختر البيض", Desc = "حدد أنواع البيض المراد شراؤها", BaseItems = Lists.PetEggs, InitialValue = State.selectedEggs, OnChanged = function(s) State.selectedEggs = s end })
+ShopsTab:Toggle({ Title = "تفعيل الشراء التلقائي للبيض", Value = State.autoBuyEggEnabled, Callback = function(s) State.autoBuyEggEnabled = s scheduleAutoSave() end })
+ShopsTab:Toggle({ Title = "شراء جميع البيض تلقائياً (Buy All)", Value = State.buyAllEggs, Callback = function(s) State.buyAllEggs = s scheduleAutoSave() end })
+ShopsTab:Button({
+    Title = "شراء البيض المحدد الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedEggs, Lists.PetEggs, State.buyAllEggs)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - المتاجر", Content = "اختر بيضة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyPetEgg", n) end, "Pet Egg Shop")
+        notifyUser({ Title = "ASH₃ - المتاجر", Content = "تم طلب شراء (" .. tostring(sent) .. ") بيضة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+-- =========================================================================
+--  [3] الحدث | Event
+-- =========================================================================
+local EventTab = UI.Window:Tab({
+    Title = "الحدث | Event",
+    Icon = "sparkles",
+})
+
+EventTab:Section({ Title = "مهام Mrs. Claus (تسليم تلقائي ذكي)" })
+UI.mrsClausStatusParagraph = EventTab:Paragraph({ Title = "الطلب الحالي لـ Mrs. Claus", Desc = "بانتظار قراءة طلب Mrs. Claus..." })
+EventTab:Toggle({
+    Title = "تسليم طلبات Mrs. Claus تلقائياً",
+    Desc = "يقرأ الطلب والوزن والتطويرة، يقطف الفاكهة ويسلمها تلقائياً",
+    Value = State.autoMrsClausSubmitEnabled,
+    Callback = function(s)
+        State.autoMrsClausSubmitEnabled = s
+        scheduleAutoSave()
+        if s and not State.isInitializingUI then
+            task.spawn(function() readFromMrsClausRewardBillboard() processMrsClausDelivery(true, true, true) end)
+        end
+    end,
+})
+EventTab:Toggle({ Title = "قطف الفاكهة المطلوبة تلقائياً", Value = State.autoHarvestMrsClausFruit, Callback = function(s) State.autoHarvestMrsClausFruit = s scheduleAutoSave() end })
+EventTab:Button({
+    Title = "قطف وتسليم الطلب الحالي الآن",
+    Callback = function()
+        task.spawn(function()
+            local ok, tool, weight = processMrsClausDelivery(true, true, true)
+            if ok and tool then notifyUser({ Title = "ASH₃ - Mrs. Claus", Content = "تم تسليم: " .. State.mrsClausRequiredFruit .. " (" .. tostring(weight) .. "kg)", Icon = "gift", Duration = 2 }) end
+        end)
+    end,
+})
+EventTab:Button({
+    Title = "قطف ومسك الفاكهة في اليد فقط",
+    Callback = function()
+        task.spawn(function()
+            local ok, _, weight = processMrsClausDelivery(false, true, true)
+            if ok then notifyUser({ Title = "ASH₃ - Mrs. Claus", Content = "تم مسك " .. State.mrsClausRequiredFruit .. " (" .. tostring(weight) .. "kg)!", Icon = "hand", Duration = 2 }) end
+        end)
+    end,
+})
+
+EventTab:Section({ Title = "التنقل السريع بين الحدائق" })
+EventTab:Button({ Title = "الانتقال إلى الحديقة العادية (Normal Garden)", Callback = function() switchToNormalGarden() notifyUser({ Title = "ASH₃ - الحدائق", Content = "تم الانتقال إلى الحديقة العادية!", Icon = "sprout", Duration = 2 }) end })
+EventTab:Button({ Title = "العودة إلى حديقة الكريسميس (Christmas Garden)", Callback = function() switchToChristmasGarden() notifyUser({ Title = "ASH₃ - الحدائق", Content = "تمت العودة إلى حديقة الكريسميس!", Icon = "snowflake", Duration = 2 }) end })
+
+EventTab:Section({ Title = "هدايا وقطف الحدث" })
+EventTab:Dropdown({
+    Title = "سرعة قطف فواكه الكريسميس (Christmas Harvest Speed)",
+    Desc = "اختر سرعة قطف فواكه الكريسميس (متوسط / سريع / سريع جداً)",
+    Values = { HARVEST_SPEED_MEDIUM, HARVEST_SPEED_FAST, HARVEST_SPEED_VERY_FAST },
+    Value = State.christmasHarvestSpeed,
+    Callback = function(rawSpeed)
+        local speedChoice = normalizeSingleChoice(rawSpeed)
+        if speedChoice and HARVEST_SPEED_PRESETS[speedChoice] then
+            State.christmasHarvestSpeed = speedChoice
+            scheduleAutoSave()
+            updateAutomaticStatusCard()
+        end
+    end,
+})
+EventTab:Toggle({
+    Title = "قطف فواكه الكريسميس تلقائياً",
+    Value = State.autoTakeChristmasEnabled,
+    Callback = function(s)
+        State.autoTakeChristmasEnabled = s
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+EventTab:Button({
+    Title = "قطف فواكه الكريسميس الآن",
+    Callback = function()
+        if not canCollectWithBackpackCheck() then notifyUser({ Title = "ASH₃ - الشنطة ممتلئة", Content = "الشنطة فل! فضّها أولاً", Icon = "alert-circle", Duration = 2 }) return end
+        local count = collectFruitsByNameSet(Lists.ChristmasFruitSet, nil, State.christmasHarvestSpeed)
+        notifyUser({ Title = "ASH₃ - الحدث", Content = count > 0 and ("تم قطف (" .. tostring(count) .. ") فاكهة كريسميس!") or "لا توجد فواكه جاهزة حالياً", Icon = "sprout", Duration = 2 })
+    end,
+})
+EventTab:Toggle({
+    Title = "تسليم فواكه الكريسميس تلقائياً",
+    Value = State.autoSubmitEnabled,
+    Callback = function(s)
+        State.autoSubmitEnabled = s
+        State.notifiedComplete = false
+        scheduleAutoSave()
+        if s and not State.isInitializingUI then
+            if isChristmasGiftComplete() then State.notifiedComplete = true return end
+            submitAllChristmasFruits()
+        end
+    end,
+})
+EventTab:Button({
+    Title = "تسليم جميع فواكه الكريسميس الآن",
+    Callback = function()
+        if isChristmasGiftComplete() then notifyUser({ Title = "ASH₃ - الحدث", Content = "وصل Complete! انتظر انتهاء الوقت أولاً", Icon = "clock", Duration = 2 }) return end
+        submitAllChristmasFruits()
+        notifyUser({ Title = "ASH₃ - الحدث", Content = "تم تسليم جميع فواكه الكريسميس!", Icon = "gift", Duration = 2 })
+    end,
+})
+
+EventTab:Section({ Title = "متجر بذور الكريسميس (Christmas Seeds Shop)" })
+createSelectAllDropdown(EventTab, { Title = "اختر بذور الكريسميس", BaseItems = Lists.ChristmasSeeds, InitialValue = State.selectedSeeds, OnChanged = function(s) State.selectedSeeds = s end })
+EventTab:Toggle({ Title = "تفعيل الشراء التلقائي لبذور الكريسميس", Value = State.autoBuyEnabled, Callback = function(s) State.autoBuyEnabled = s scheduleAutoSave() end })
+EventTab:Toggle({ Title = "شراء جميع بذور الكريسميس (Buy All)", Value = State.buyAllSeeds, Callback = function(s) State.buyAllSeeds = s scheduleAutoSave() end })
+EventTab:Button({
+    Title = "شراء بذور الكريسميس المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedSeeds, Lists.ChristmasSeeds, State.buyAllSeeds)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - الحدث", Content = "اختر بذرة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyEventShopStock", n, "Christmas Seeds Shop") end, "Christmas Seeds Shop")
+        notifyUser({ Title = "ASH₃ - الحدث", Content = "تم طلب شراء (" .. tostring(sent) .. ") بذرة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+EventTab:Section({ Title = "متجر Jingle Bells (Jingle Bells Shop)" })
+createSelectAllDropdown(EventTab, { Title = "اختر عناصر Jingle Bells", BaseItems = Lists.JingleBellsItems, InitialValue = State.selectedJingleItems, OnChanged = function(s) State.selectedJingleItems = s end })
+EventTab:Toggle({ Title = "تفعيل الشراء التلقائي لـ Jingle Bells", Value = State.autoBuyJingleEnabled, Callback = function(s) State.autoBuyJingleEnabled = s scheduleAutoSave() end })
+EventTab:Toggle({ Title = "شراء جميع عناصر Jingle Bells (Buy All)", Value = State.buyAllJingle, Callback = function(s) State.buyAllJingle = s scheduleAutoSave() end })
+EventTab:Button({
+    Title = "شراء عناصر Jingle Bells المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedJingleItems, Lists.JingleBellsItems, State.buyAllJingle)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - الحدث", Content = "اختر عنصر من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyEventShopStock", n, "Jingle Bells Shop") end, "Jingle Bells Shop")
+        notifyUser({ Title = "ASH₃ - الحدث", Content = "تم طلب شراء (" .. tostring(sent) .. ") عنصر!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+-- =========================================================================
+--  [4] الكاشف | ESP
+-- =========================================================================
+local EspTab = UI.Window:Tab({
+    Title = "الكاشف | ESP",
+    Icon = "eye",
+})
+
+EspTab:Section({ Title = "كاشف الفواكه (Fruit ESP)" })
+EspTab:Toggle({ Title = "تفعيل كاشف الفواكه (Fruit ESP)", Value = State.fruitEspEnabled, Callback = function(s) State.fruitEspEnabled = s scheduleAutoSave() if s then pcall(updateFruitEspPass) else clearAllFruitEsp() end end })
+EspTab:Toggle({ Title = "إظهار الفواكه المطوّرة فقط (Mutated Only)", Value = State.fruitEspMutatedOnly, Callback = function(s) State.fruitEspMutatedOnly = s scheduleAutoSave() if State.fruitEspEnabled then pcall(updateFruitEspPass) end end })
+EspTab:Toggle({ Title = "شمول مزارع اللاعبين الآخرين", Value = State.fruitEspAllFarms, Callback = function(s) State.fruitEspAllFarms = s scheduleAutoSave() if State.fruitEspEnabled then pcall(updateFruitEspPass) end end })
+EspTab:Slider({ Title = "مسافة الكشف (Studs)", Step = 25, Value = { Min = 50, Max = 1000, Default = State.fruitEspMaxDist }, Callback = function(v) State.fruitEspMaxDist = v scheduleAutoSave() end })
+
+EspTab:Section({ Title = "كاشف البيض (Egg ESP)" })
+EspTab:Toggle({ Title = "تفعيل كاشف البيض (مع مؤقت التفقيس)", Value = State.eggEspEnabled, Callback = function(s) State.eggEspEnabled = s scheduleAutoSave() if s then pcall(updateEggEspPass) else clearAllEggEsp() end end })
+EspTab:Toggle({ Title = "شمول بيض اللاعبين الآخرين", Value = State.eggEspAllFarms, Callback = function(s) State.eggEspAllFarms = s scheduleAutoSave() if State.eggEspEnabled then pcall(updateEggEspPass) end end })
+
+-- =========================================================================
+--  [5] اللاعب والأداء | Misc
+-- =========================================================================
+local MiscTab = UI.Window:Tab({
+    Title = "اللاعب والأداء | Misc",
+    Icon = "user",
+})
+
+MiscTab:Section({ Title = "التنقل السريع (Teleports)" })
+MiscTab:Button({ Title = "الانتقال إلى مزرعتك (My Farm)", Callback = function() teleportToMyFarm() end })
+MiscTab:Button({ Title = "الانتقال إلى نقطة البيع (Sell Stand)", Callback = function() teleportPlayerToCFrame(findSellStandCFrame()) end })
+MiscTab:Button({ Title = "الانتقال إلى متجر البذور (Seed Shop)", Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "seed_shop", "seedshop", "sam" }, CFrame.new(62, 4, -46))) end })
+MiscTab:Button({ Title = "الانتقال إلى متجر الأدوات (Gear Shop)", Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "gear_shop", "gearshop", "eloise" }, CFrame.new(-285, 4, -14))) end })
+MiscTab:Button({ Title = "الانتقال إلى منطقة الحدث (Event Area)", Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "naughtyornicemodel", "event", "christmas" }, CFrame.new(-105, 4, -12))) end })
+
+MiscTab:Section({ Title = "حركة اللاعب والحماية" })
+MiscTab:Toggle({ Title = "منع الطرد بسبب الخمول (Anti AFK)", Value = State.antiAfkEnabled, Callback = function(s) State.antiAfkEnabled = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "قفز لا نهائي (Inf Jump)", Value = State.infJumpEnabled, Callback = function(s) State.infJumpEnabled = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "اختراق الأشجار والعوائق (Noclip)", Desc = "يمكّنك من المرور داخل الأشجار والثمار العملاقة دون عوائق", Value = State.noclipEnabled, Callback = function(s) State.noclipEnabled = s scheduleAutoSave() end })
+MiscTab:Slider({ Title = "سرعة المشي (WalkSpeed)", Step = 1, Value = { Min = 16, Max = 250, Default = State.walkSpeedValue }, Callback = function(v) State.walkSpeedValue = v local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") if h then h.WalkSpeed = v end scheduleAutoSave() end })
+MiscTab:Slider({ Title = "قوة القفز (JumpPower)", Step = 1, Value = { Min = 50, Max = 300, Default = State.jumpPowerValue }, Callback = function(v) State.jumpPowerValue = v local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") if h then h.UseJumpPower = true h.JumpPower = v end scheduleAutoSave() end })
+MiscTab:Button({
+    Title = "إعادة ضبط السرعة والقفز (Reset)",
+    Callback = function()
+        State.walkSpeedValue = 16
+        State.jumpPowerValue = 50
+        local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if h then h.WalkSpeed = 16 h.UseJumpPower = true h.JumpPower = 50 end
+        scheduleAutoSave()
+        notifyUser({ Title = "ASH₃ - الحركة", Content = "تمت إعادة ضبط السرعة والقفز للوضع الطبيعي!", Icon = "rotate-ccw", Duration = 2 })
+    end,
+})
+
+MiscTab:Section({ Title = "تحسين الأداء والفريمات" })
+MiscTab:Toggle({ Title = "تخفيف اللاج والحرارة (FPS Boost)", Value = State.fpsBoostEnabled, Callback = function(s) State.fpsBoostEnabled = s scheduleAutoSave() applyFpsBoostState(s) end })
+MiscTab:Toggle({ Title = "إخفاء مزارع اللاعبين الآخرين (Hide Other Farms)", Value = State.hideOtherFarmsEnabled, Callback = function(s) State.hideOtherFarmsEnabled = s scheduleAutoSave() applyHideOtherFarmsState(s) end })
+
+MiscTab:Section({ Title = "إدارة السيرفر" })
+MiscTab:Toggle({ Title = "العودة التلقائية عند الفصل (Auto Rejoin)", Value = State.autoRejoinEnabled, Callback = function(s) State.autoRejoinEnabled = s scheduleAutoSave() end })
+MiscTab:Button({ Title = "إعادة دخول نفس السيرفر (Rejoin)", Callback = rejoinCurrentServer })
+MiscTab:Button({ Title = "الانتقال إلى سيرفر آخر (Server Hop)", Callback = function() hopToAnotherServer(false) end })
+MiscTab:Button({ Title = "الانتقال لأقل سيرفر لاعبين (Low Player Server)", Callback = function() hopToAnotherServer(true) end })
+
+MiscTab:Section({ Title = "إشعارات ديسكورد (Discord Webhook)" })
+MiscTab:Input({ Title = "رابط الويب هوك (Webhook URL)", Placeholder = "https://discord.com/api/webhooks/...", Value = State.discordWebhookUrl, Callback = function(t) State.discordWebhookUrl = t or "" scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "تفعيل إشعارات ديسكورد", Value = State.discordWebhookEnabled, Callback = function(s) State.discordWebhookEnabled = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "إشعار عند الشراء التلقائي", Value = State.webhookNotifyBuy, Callback = function(s) State.webhookNotifyBuy = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "إشعار عند قطف فاكهة بتطويرة", Value = State.webhookNotifyMutation, Callback = function(s) State.webhookNotifyMutation = s scheduleAutoSave() end })
+MiscTab:Button({
+    Title = "إرسال رسالة تجريبية (Test Webhook)",
+    Callback = function()
+        local sent = sendDiscordWebhook("✅ اختبار الاتصال بنجاح!", "سكربت **ASH₃** متصل بقناة الديسكورد وجاهز لإرسال التنبيهات.", 15844367, nil, 0)
+        notifyUser({ Title = "ASH₃ - ديسكورد", Content = sent and "تم إرسال الرسالة التجريبية!" or "تأكد من إدخال رابط Webhook صحيح أولاً!", Icon = sent and "check" or "alert-circle", Duration = 3 })
+    end,
+})
+
+-- =========================================================================
+--  [6] الإعدادات | Settings (Christmas & Fall فقط)
+-- =========================================================================
+local SettingsTab = UI.Window:Tab({
+    Title = "الإعدادات | Settings",
+    Icon = "settings",
+})
+
+SettingsTab:Section({ Title = "التنبيهات داخل اللعبة" })
+SettingsTab:Toggle({
+    Title = "تفعيل إشعارات السكربت",
+    Value = State.notificationsEnabled,
+    Callback = function(s)
+        State.notificationsEnabled = s
+        scheduleAutoSave()
+        if s and not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - الإعدادات", Content = "تم تفعيل الإشعارات!", Icon = "bell", Duration = 2 })
+        end
+    end,
+})
+
+SettingsTab:Section({ Title = "المظهر والثيمات (Christmas / Fall)" })
+UI.themeDropdown = SettingsTab:Dropdown({
+    Title = "ثيم الواجهة",
+    Desc = "اختر بين ثيم الكريسميس (ثلج) أو ثيم الخريف (أوراق متساقطة)",
+    Values = { "Christmas", "Fall" },
+    Value = State.currentTheme,
+    Callback = function(v)
+        local t = normalizeSingleChoice(v)
+        if t == "Christmas" or t == "Fall" then
+            applyEventTheme(t)
+        end
+    end,
+})
+
+SettingsTab:Button({
+    Title = "تفعيل ثيم وشعار الكريسميس (Christmas)",
+    Callback = function()
+        applyEventTheme("Christmas")
+        notifyUser({ Title = "ASH₃ - المظهر", Content = "تم تفعيل ثيم الكريسميس!", Icon = CHRISTMAS_LOGO, Duration = 2 })
+    end,
+})
+
+SettingsTab:Button({
+    Title = "تفعيل ثيم وشعار الخريف (Fall)",
+    Callback = function()
+        applyEventTheme("Fall")
+        notifyUser({ Title = "ASH₃ - المظهر", Content = "تم تفعيل ثيم الخريف وأوراق القيقب المتساقطة!", Icon = FALL_LOGO, Duration = 2 })
+    end,
+})
+
+SettingsTab:Colorpicker({
+    Title = "لون التمييز المخصص (Accent)",
+    Default = State.selectedAccentColor,
+    Callback = function(c)
+        State.selectedAccentColor = c
+        if not State.isInitializingUI then
+            State.useCustomAccent = true
+            registerThemesWithAccent(c)
+            WindUI:SetTheme(State.currentTheme)
+        end
+        refreshAllLogos()
+        scheduleAutoSave()
+    end,
+})
+
+SettingsTab:Button({
+    Title = "إعادة ضبط ألوان الثيم الافتراضية",
+    Callback = function()
+        State.useCustomAccent = false
+        registerThemesWithAccent(nil)
+        WindUI:SetTheme(State.currentTheme)
+        refreshAllLogos()
+        scheduleAutoSave()
+        notifyUser({ Title = "ASH₃ - المظهر", Content = "تمت استعادة ألوان ثيم " .. State.currentTheme .. " الأصلية!", Icon = "rotate-ccw", Duration = 2 })
+    end,
+})
+
+SettingsTab:Section({ Title = "الحفظ وإغلاق الواجهة" })
+SettingsTab:Button({ Title = "حفظ الإعدادات يدوياً الآن", Callback = function() saveConfigNow() notifyUser({ Title = "ASH₃ - الحفظ", Content = "تم حفظ جميع إعداداتك بنجاح!", Icon = "save", Duration = 2 }) end })
+SettingsTab:Button({ Title = "إغلاق الواجهة نهائياً", Callback = cleanupScriptInstance })
+
+State.isInitializingUI = false
+saveConfigNow()
