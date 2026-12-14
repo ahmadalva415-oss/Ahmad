@@ -35,6 +35,12 @@ local maps = {
         PlaceIds = { "113290951185459" },
         Url = "https://raw.githubusercontent.com/ahmadalva415-oss/Ahmad/main/Anime%20Dice",
     },
+    {
+        Name = "Grow a Garden",
+        Image = "rbxassetid://72190544489359",
+        PlaceIds = { "126884695634066" },
+        Url = "https://raw.githubusercontent.com/ahmadalva415-oss/Ahmad/main/Grow%20a%20garden%20trap",
+    },
 }
 
 local function findMap(id)
