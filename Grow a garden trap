@@ -22,6 +22,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
 local Lighting = game:GetService("Lighting")
 local TeleportService = game:GetService("TeleportService")
@@ -63,6 +64,8 @@ local HARVEST_SPEED_PRESETS = {
 
 local CANDY_MODE_HYBRID = "ذكي (Prompt / Touch / Teleport)"
 local CANDY_MODE_TELEPORT = "انتقال تلقائي (Teleport)"
+local CANDY_MODE_TWEEN = "توين سلس (Tween)"
+local CANDY_MODE_WALK = "مشي (Walk)"
 
 local FALL_LOGO = "rbxassetid://103037270414393"
 local CHRISTMAS_LOGO = "rbxassetid://129483290484051"
@@ -197,6 +200,7 @@ local State = {
     autoCandyCaneEnabled = false,
     candyCaneCollectMode = CANDY_MODE_HYBRID,
     candyCaneDelay = 0.25,
+    candyCaneTweenSpeed = 45,
     candyCaneReturnAfter = true,
     isCollectingCandyCanes = false,
 
@@ -366,6 +370,7 @@ local function buildAutoSavePayload()
         autoCandyCaneEnabled = State.autoCandyCaneEnabled,
         candyCaneCollectMode = State.candyCaneCollectMode,
         candyCaneDelay = State.candyCaneDelay,
+        candyCaneTweenSpeed = State.candyCaneTweenSpeed,
         candyCaneReturnAfter = State.candyCaneReturnAfter,
         harvestSpeed = State.harvestSpeed,
         autoHarvestAllEnabled = State.autoHarvestAllEnabled,
@@ -492,10 +497,11 @@ local function loadAutoSaveConfig()
     if type(d.buyAllJingle) == "boolean" then State.buyAllJingle = d.buyAllJingle end
     if type(d.autoSubmitEnabled) == "boolean" then State.autoSubmitEnabled = d.autoSubmitEnabled end
     if type(d.autoCandyCaneEnabled) == "boolean" then State.autoCandyCaneEnabled = d.autoCandyCaneEnabled end
-    if d.candyCaneCollectMode == CANDY_MODE_HYBRID or d.candyCaneCollectMode == CANDY_MODE_TELEPORT then
+    if d.candyCaneCollectMode == CANDY_MODE_HYBRID or d.candyCaneCollectMode == CANDY_MODE_TELEPORT or d.candyCaneCollectMode == CANDY_MODE_TWEEN or d.candyCaneCollectMode == CANDY_MODE_WALK then
         State.candyCaneCollectMode = d.candyCaneCollectMode
     end
     if type(d.candyCaneDelay) == "number" then State.candyCaneDelay = math.clamp(d.candyCaneDelay, 0.05, 2) end
+    if type(d.candyCaneTweenSpeed) == "number" then State.candyCaneTweenSpeed = math.clamp(d.candyCaneTweenSpeed, 10, 300) end
     if type(d.candyCaneReturnAfter) == "boolean" then State.candyCaneReturnAfter = d.candyCaneReturnAfter end
     if type(d.harvestSpeed) == "string" and HARVEST_SPEED_PRESETS[d.harvestSpeed] then
         State.harvestSpeed = d.harvestSpeed
@@ -3042,6 +3048,14 @@ local function submitAllChristmasFruits()
 end
 
 local lastCandyVisit = setmetatable({}, { __mode = "k" })
+local activeCandyTween = nil
+
+local function cancelActiveCandyTween()
+    if activeCandyTween then
+        pcall(function() activeCandyTween:Cancel() end)
+        activeCandyTween = nil
+    end
+end
 
 local function getCandyTargetCFrame(item)
     local part = getEspAdornee(item)
@@ -3055,6 +3069,104 @@ local function getCandyTargetCFrame(item)
         end
     end
     return nil, nil
+end
+
+local function interactWithCandyItem(hrp, item)
+    local interacted = false
+    local prompt = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt and prompt.Enabled and type(fireproximityprompt) == "function" then
+        pcall(function() fireproximityprompt(prompt) end)
+        interacted = true
+    end
+    if not interacted and type(firetouchinterest) == "function" and hrp and hrp.Parent then
+        local touchObj = item:FindFirstChildWhichIsA("TouchTransmitter", true)
+        local touchPart = touchObj and touchObj.Parent
+        if touchPart and touchPart:IsA("BasePart") then
+            pcall(function()
+                firetouchinterest(hrp, touchPart, 0)
+                task.wait(0.03)
+                firetouchinterest(hrp, touchPart, 1)
+            end)
+            interacted = true
+        end
+    end
+    return interacted
+end
+
+local function tweenCharacterToCFrame(hrp, targetCf, allowCheckFn)
+    if not hrp or not hrp.Parent or not targetCf then return false end
+    local dist = (hrp.Position - targetCf.Position).Magnitude
+    local speed = math.max(10, tonumber(State.candyCaneTweenSpeed) or 45)
+    local duration = math.clamp(dist / speed, 0.05, 12)
+    cancelActiveCandyTween()
+
+    local wasAnchored = hrp.Anchored
+    local tw = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { CFrame = targetCf })
+    activeCandyTween = tw
+
+    local okPlay = pcall(function()
+        hrp.Anchored = true
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        tw:Play()
+    end)
+    if not okPlay then
+        if hrp.Parent then pcall(function() hrp.Anchored = wasAnchored end) end
+        if activeCandyTween == tw then activeCandyTween = nil end
+        return false
+    end
+
+    local startT = os.clock()
+    local completed = true
+    while tw.PlaybackState == Enum.PlaybackState.Playing do
+        if not State.scriptAlive or not hrp.Parent or (allowCheckFn and not allowCheckFn()) then
+            cancelActiveCandyTween()
+            completed = false
+            break
+        end
+        if os.clock() - startT > (duration + 0.5) then
+            cancelActiveCandyTween()
+            break
+        end
+        task.wait(0.05)
+    end
+
+    if activeCandyTween == tw then activeCandyTween = nil end
+    if hrp.Parent then
+        pcall(function()
+            hrp.Anchored = wasAnchored
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end)
+    end
+    return completed
+end
+
+local function walkCharacterToPosition(hrp, hum, targetPos, allowCheckFn)
+    if not hrp or not hrp.Parent or not hum or not hum.Parent or not targetPos then return false end
+    local walkSpeed = math.max(8, tonumber(hum.WalkSpeed) or 16)
+    local maxWait = math.clamp(((hrp.Position - targetPos).Magnitude / walkSpeed) + 2.5, 2.5, 15)
+    local startT = os.clock()
+    local lastMoveCall = 0
+
+    while State.scriptAlive and hrp.Parent and hum.Parent do
+        if allowCheckFn and not allowCheckFn() then
+            pcall(function() hum:MoveTo(hrp.Position) end)
+            return false
+        end
+        local horizDist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
+        local fullDist = (hrp.Position - targetPos).Magnitude
+        if horizDist <= 3.5 or fullDist <= 4.5 then
+            return true
+        end
+        if os.clock() - startT >= maxWait then
+            return false
+        end
+        if os.clock() - lastMoveCall >= 0.4 then
+            lastMoveCall = os.clock()
+            pcall(function() hum:MoveTo(targetPos) end)
+        end
+        task.wait(0.08)
+    end
+    return false
 end
 
 local function collectCandyCanesOnce(notifyResult)
@@ -3099,9 +3211,21 @@ local function collectCandyCanesOnce(notifyResult)
         return 0
     end
 
+    local activeMode = State.candyCaneCollectMode
+    if activeMode == CANDY_MODE_TWEEN or activeMode == CANDY_MODE_WALK then
+        local originPos = hrp.Position
+        table.sort(targets, function(a, b)
+            local cfA = getCandyTargetCFrame(a)
+            local cfB = getCandyTargetCFrame(b)
+            local dA = cfA and (cfA.Position - originPos).Magnitude or math.huge
+            local dB = cfB and (cfB.Position - originPos).Magnitude or math.huge
+            return dA < dB
+        end)
+    end
+
     State.isCollectingCandyCanes = true
     local origCFrame = hrp.CFrame
-    local teleported = false
+    local movedByMode = nil
     local processedCount = 0
 
     local ok, err = pcall(function()
@@ -3114,50 +3238,73 @@ local function collectCandyCanesOnce(notifyResult)
             if not targetCf then continue end
             lastCandyVisit[item] = os.clock()
 
-            local interacted = false
-            if State.candyCaneCollectMode == CANDY_MODE_HYBRID then
-                local prompt = item:FindFirstChildWhichIsA("ProximityPrompt", true)
-                if prompt and prompt.Enabled and type(fireproximityprompt) == "function" then
-                    pcall(function() fireproximityprompt(prompt) end)
-                    interacted = true
-                end
-
-                if not interacted and type(firetouchinterest) == "function" then
-                    local touchObj = item:FindFirstChildWhichIsA("TouchTransmitter", true)
-                    local touchPart = touchObj and touchObj.Parent
-                    if touchPart and touchPart:IsA("BasePart") then
-                        pcall(function()
-                            firetouchinterest(hrp, touchPart, 0)
-                            task.wait(0.03)
-                            firetouchinterest(hrp, touchPart, 1)
-                        end)
-                        interacted = true
-                    end
-                end
-            end
-
-            if not interacted and hrp and hrp.Parent then
-                teleported = true
-                pcall(function()
-                    hrp.AssemblyLinearVelocity = Vector3.zero
-                    hrp.CFrame = targetCf
+            if State.candyCaneCollectMode == CANDY_MODE_TWEEN then
+                movedByMode = CANDY_MODE_TWEEN
+                local reached = tweenCharacterToCFrame(hrp, targetCf, function()
+                    return (notifyResult or State.autoCandyCaneEnabled) and item.Parent ~= nil
                 end)
-                task.wait(math.max(0.08, State.candyCaneDelay))
-            elseif interacted then
-                task.wait(0.05)
+                if not State.scriptAlive or (not notifyResult and not State.autoCandyCaneEnabled) then break end
+                if reached and item.Parent then
+                    interactWithCandyItem(hrp, item)
+                end
+                if item.Parent then
+                    task.wait(math.max(0.05, State.candyCaneDelay))
+                end
+            elseif State.candyCaneCollectMode == CANDY_MODE_WALK then
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not hum then break end
+                movedByMode = CANDY_MODE_WALK
+                walkCharacterToPosition(hrp, hum, targetCf.Position, function()
+                    return (notifyResult or State.autoCandyCaneEnabled) and item.Parent ~= nil
+                end)
+                if not State.scriptAlive or (not notifyResult and not State.autoCandyCaneEnabled) then break end
+                if item.Parent then
+                    interactWithCandyItem(hrp, item)
+                    task.wait(math.max(0.05, State.candyCaneDelay))
+                end
+            else
+                local interacted = false
+                if State.candyCaneCollectMode == CANDY_MODE_HYBRID then
+                    interacted = interactWithCandyItem(hrp, item)
+                end
+
+                if not interacted and hrp and hrp.Parent then
+                    movedByMode = CANDY_MODE_TELEPORT
+                    pcall(function()
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        hrp.CFrame = targetCf
+                    end)
+                    task.wait(math.max(0.08, State.candyCaneDelay))
+                elseif interacted then
+                    task.wait(0.05)
+                end
             end
 
             processedCount = processedCount + 1
         end
 
-        if teleported and State.candyCaneReturnAfter and hrp and hrp.Parent then
-            pcall(function()
-                hrp.AssemblyLinearVelocity = Vector3.zero
-                hrp.CFrame = origCFrame
-            end)
+        if movedByMode and State.candyCaneReturnAfter and hrp and hrp.Parent and (notifyResult or State.autoCandyCaneEnabled) then
+            if movedByMode == CANDY_MODE_TWEEN then
+                tweenCharacterToCFrame(hrp, origCFrame, function()
+                    return notifyResult or State.autoCandyCaneEnabled
+                end)
+            elseif movedByMode == CANDY_MODE_WALK then
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    walkCharacterToPosition(hrp, hum, origCFrame.Position, function()
+                        return notifyResult or State.autoCandyCaneEnabled
+                    end)
+                end
+            else
+                pcall(function()
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = origCFrame
+                end)
+            end
         end
     end)
 
+    cancelActiveCandyTween()
     State.isCollectingCandyCanes = false
     if not ok then
         warn("[ASH3] CandyCaneChase error:", tostring(err))
@@ -3349,6 +3496,7 @@ local function cleanupScriptInstance()
     State.autoBuyShopSeedEnabled, State.autoBuyGearEnabled, State.autoBuyEggEnabled = false, false, false
     State.autoSubmitEnabled, State.autoMrsClausSubmitEnabled, State.autoHarvestMrsClausFruit = false, false, false
     State.autoCandyCaneEnabled = false
+    cancelActiveCandyTween()
     State.autoPlantEnabled, State.autoShovelEnabled, State.autoHatchEggsEnabled = false, false, false
     State.autoTakeChristmasEnabled, State.autoTakeSpecificEnabled, State.autoHarvestAllEnabled = false, false, false
     State.autoFavoriteEnabled, State.autoSellOnFullEnabled, State.autoSellIntervalEnabled = false, false, false
@@ -3940,15 +4088,26 @@ EventTab:Section({ Title = "Candy Cane Chase (FloatingCollectable)" })
 
 EventTab:Dropdown({
     Title = "طريقة التجميع",
-    Desc = "الوضع الذكي يجرب Prompt وTouch أولاً ثم Teleport",
-    Values = { CANDY_MODE_HYBRID, CANDY_MODE_TELEPORT },
+    Desc = "اختر: ذكي / انتقال / توين سلس (Tween) / مشي (Walk)",
+    Values = { CANDY_MODE_HYBRID, CANDY_MODE_TELEPORT, CANDY_MODE_TWEEN, CANDY_MODE_WALK },
     Value = State.candyCaneCollectMode,
     Callback = function(rawMode)
         local mode = normalizeSingleChoice(rawMode)
-        if mode == CANDY_MODE_HYBRID or mode == CANDY_MODE_TELEPORT then
+        if mode == CANDY_MODE_HYBRID or mode == CANDY_MODE_TELEPORT or mode == CANDY_MODE_TWEEN or mode == CANDY_MODE_WALK then
             State.candyCaneCollectMode = mode
+            if mode ~= CANDY_MODE_TWEEN then cancelActiveCandyTween() end
             scheduleAutoSave()
         end
+    end,
+})
+
+EventTab:Slider({
+    Title = "سرعة التوين (Tween Speed • Studs/s)",
+    Step = 5,
+    Value = { Min = 10, Max = 300, Default = State.candyCaneTweenSpeed },
+    Callback = function(v)
+        State.candyCaneTweenSpeed = v
+        scheduleAutoSave()
     end,
 })
 
@@ -3976,6 +4135,7 @@ EventTab:Toggle({
     Value = State.autoCandyCaneEnabled,
     Callback = function(s)
         State.autoCandyCaneEnabled = s
+        if not s then cancelActiveCandyTween() end
         scheduleAutoSave()
         updateAutomaticStatusCard()
     end,
