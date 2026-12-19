@@ -61,6 +61,9 @@ local HARVEST_SPEED_PRESETS = {
     [HARVEST_SPEED_VERY_FAST] = { batchSize = 60, batchWait = 0, loopWait = 0.03 },
 }
 
+local CANDY_MODE_HYBRID = "ذكي (Prompt / Touch / Teleport)"
+local CANDY_MODE_TELEPORT = "انتقال تلقائي (Teleport)"
+
 local FALL_LOGO = "rbxassetid://103037270414393"
 local CHRISTMAS_LOGO = "rbxassetid://129483290484051"
 
@@ -189,6 +192,13 @@ local State = {
     autoBuyJingleEnabled = false,
     buyAllJingle = false,
     selectedJingleItems = {},
+
+    -- Candy Cane Chase (FloatingCollectable)
+    autoCandyCaneEnabled = false,
+    candyCaneCollectMode = CANDY_MODE_HYBRID,
+    candyCaneDelay = 0.25,
+    candyCaneReturnAfter = true,
+    isCollectingCandyCanes = false,
 
     -- الكاشف (ESP)
     fruitEspEnabled = false,
@@ -353,6 +363,10 @@ local function buildAutoSavePayload()
         autoBuyJingleEnabled = State.autoBuyJingleEnabled,
         buyAllJingle = State.buyAllJingle,
         autoSubmitEnabled = State.autoSubmitEnabled,
+        autoCandyCaneEnabled = State.autoCandyCaneEnabled,
+        candyCaneCollectMode = State.candyCaneCollectMode,
+        candyCaneDelay = State.candyCaneDelay,
+        candyCaneReturnAfter = State.candyCaneReturnAfter,
         harvestSpeed = State.harvestSpeed,
         autoHarvestAllEnabled = State.autoHarvestAllEnabled,
         selectedSpecificFruits = normalizeDropdownSelection(State.selectedSpecificFruits),
@@ -477,6 +491,12 @@ local function loadAutoSaveConfig()
     if type(d.autoBuyJingleEnabled) == "boolean" then State.autoBuyJingleEnabled = d.autoBuyJingleEnabled end
     if type(d.buyAllJingle) == "boolean" then State.buyAllJingle = d.buyAllJingle end
     if type(d.autoSubmitEnabled) == "boolean" then State.autoSubmitEnabled = d.autoSubmitEnabled end
+    if type(d.autoCandyCaneEnabled) == "boolean" then State.autoCandyCaneEnabled = d.autoCandyCaneEnabled end
+    if d.candyCaneCollectMode == CANDY_MODE_HYBRID or d.candyCaneCollectMode == CANDY_MODE_TELEPORT then
+        State.candyCaneCollectMode = d.candyCaneCollectMode
+    end
+    if type(d.candyCaneDelay) == "number" then State.candyCaneDelay = math.clamp(d.candyCaneDelay, 0.05, 2) end
+    if type(d.candyCaneReturnAfter) == "boolean" then State.candyCaneReturnAfter = d.candyCaneReturnAfter end
     if type(d.harvestSpeed) == "string" and HARVEST_SPEED_PRESETS[d.harvestSpeed] then
         State.harvestSpeed = d.harvestSpeed
     end
@@ -2048,6 +2068,7 @@ local function updateAutomaticStatusCard()
     if State.autoHarvestAllEnabled then table.insert(activeModes, "قطف الكل (" .. State.harvestSpeed .. ")") end
     if State.autoTakeSpecificEnabled then table.insert(activeModes, "قطف محدد (" .. State.harvestSpeed .. ")") end
     if State.autoTakeChristmasEnabled then table.insert(activeModes, "كريسميس (" .. State.christmasHarvestSpeed .. ")") end
+    if State.autoCandyCaneEnabled then table.insert(activeModes, "Candy Cane") end
     if State.autoFavoriteEnabled then table.insert(activeModes, "تفضيل") end
     if State.autoSellOnFullEnabled or State.autoSellIntervalEnabled then table.insert(activeModes, "بيع") end
     if State.autoPlantEnabled then table.insert(activeModes, "زراعة") end
@@ -3020,6 +3041,141 @@ local function submitAllChristmasFruits()
     return true
 end
 
+local lastCandyVisit = setmetatable({}, { __mode = "k" })
+
+local function getCandyTargetCFrame(item)
+    local part = getEspAdornee(item)
+    if part then
+        return part.CFrame, part
+    end
+    if item:IsA("Model") then
+        local ok, cf = pcall(function() return item:GetPivot() end)
+        if ok and cf then
+            return cf, nil
+        end
+    end
+    return nil, nil
+end
+
+local function collectCandyCanesOnce(notifyResult)
+    if not State.scriptAlive or State.isCollectingCandyCanes then return 0 end
+    local folder = workspace:FindFirstChild("CandyCaneChaseVisuals")
+    if not folder then
+        if notifyResult then
+            notifyUser({
+                Title = "ASH₃ - Candy Cane",
+                Content = "مجلد CandyCaneChaseVisuals غير موجود حالياً",
+                Icon = "alert-circle",
+                Duration = 2,
+            })
+        end
+        return 0
+    end
+
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return 0 end
+
+    local targets = {}
+    local now = os.clock()
+    for _, child in ipairs(folder:GetChildren()) do
+        if child.Name == "FloatingCollectable" and (child:IsA("Model") or child:IsA("BasePart")) then
+            local lastT = lastCandyVisit[child]
+            if notifyResult or not lastT or (now - lastT) >= 1.5 then
+                table.insert(targets, child)
+            end
+        end
+    end
+
+    if #targets == 0 then
+        if notifyResult then
+            notifyUser({
+                Title = "ASH₃ - Candy Cane",
+                Content = "لا يوجد FloatingCollectable متاح حالياً",
+                Icon = "search",
+                Duration = 2,
+            })
+        end
+        return 0
+    end
+
+    State.isCollectingCandyCanes = true
+    local origCFrame = hrp.CFrame
+    local teleported = false
+    local processedCount = 0
+
+    local ok, err = pcall(function()
+        for _, item in ipairs(targets) do
+            if not State.scriptAlive then break end
+            if not notifyResult and not State.autoCandyCaneEnabled then break end
+            if not item.Parent then continue end
+
+            local targetCf = getCandyTargetCFrame(item)
+            if not targetCf then continue end
+            lastCandyVisit[item] = os.clock()
+
+            local interacted = false
+            if State.candyCaneCollectMode == CANDY_MODE_HYBRID then
+                local prompt = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+                if prompt and prompt.Enabled and type(fireproximityprompt) == "function" then
+                    pcall(function() fireproximityprompt(prompt) end)
+                    interacted = true
+                end
+
+                if not interacted and type(firetouchinterest) == "function" then
+                    local touchObj = item:FindFirstChildWhichIsA("TouchTransmitter", true)
+                    local touchPart = touchObj and touchObj.Parent
+                    if touchPart and touchPart:IsA("BasePart") then
+                        pcall(function()
+                            firetouchinterest(hrp, touchPart, 0)
+                            task.wait(0.03)
+                            firetouchinterest(hrp, touchPart, 1)
+                        end)
+                        interacted = true
+                    end
+                end
+            end
+
+            if not interacted and hrp and hrp.Parent then
+                teleported = true
+                pcall(function()
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = targetCf
+                end)
+                task.wait(math.max(0.08, State.candyCaneDelay))
+            elseif interacted then
+                task.wait(0.05)
+            end
+
+            processedCount = processedCount + 1
+        end
+
+        if teleported and State.candyCaneReturnAfter and hrp and hrp.Parent then
+            pcall(function()
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.CFrame = origCFrame
+            end)
+        end
+    end)
+
+    State.isCollectingCandyCanes = false
+    if not ok then
+        warn("[ASH3] CandyCaneChase error:", tostring(err))
+    end
+
+    if notifyResult then
+        notifyUser({
+            Title = "ASH₃ - Candy Cane",
+            Content = processedCount > 0
+                and ("تم المرور على (" .. tostring(processedCount) .. ") عنصر Candy Cane!")
+                or "تعذّر التفاعل مع العناصر الحالية",
+            Icon = "sparkles",
+            Duration = 2,
+        })
+    end
+    return processedCount
+end
+
 -- [10] الحلقات الخلفية
 task.spawn(function()
     while State.scriptAlive do
@@ -3038,6 +3194,17 @@ task.spawn(function()
             processMrsClausDelivery(true, false, false)
         end
         task.wait(0.35)
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoCandyCaneEnabled then
+            collectCandyCanesOnce(false)
+            task.wait(0.35)
+        else
+            task.wait(0.25)
+        end
     end
 end)
 
@@ -3181,6 +3348,7 @@ local function cleanupScriptInstance()
     State.autoBuyEnabled, State.autoBuyJingleEnabled = false, false
     State.autoBuyShopSeedEnabled, State.autoBuyGearEnabled, State.autoBuyEggEnabled = false, false, false
     State.autoSubmitEnabled, State.autoMrsClausSubmitEnabled, State.autoHarvestMrsClausFruit = false, false, false
+    State.autoCandyCaneEnabled = false
     State.autoPlantEnabled, State.autoShovelEnabled, State.autoHatchEggsEnabled = false, false, false
     State.autoTakeChristmasEnabled, State.autoTakeSpecificEnabled, State.autoHarvestAllEnabled = false, false, false
     State.autoFavoriteEnabled, State.autoSellOnFullEnabled, State.autoSellIntervalEnabled = false, false, false
@@ -3765,6 +3933,58 @@ EventTab:Button({
         if #targets == 0 then notifyUser({ Title = "ASH₃ - الحدث", Content = "اختر عنصر من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
         local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyEventShopStock", n, "Jingle Bells Shop") end, "Jingle Bells Shop")
         notifyUser({ Title = "ASH₃ - الحدث", Content = "تم طلب شراء (" .. tostring(sent) .. ") عنصر!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+EventTab:Section({ Title = "Candy Cane Chase (FloatingCollectable)" })
+
+EventTab:Dropdown({
+    Title = "طريقة التجميع",
+    Desc = "الوضع الذكي يجرب Prompt وTouch أولاً ثم Teleport",
+    Values = { CANDY_MODE_HYBRID, CANDY_MODE_TELEPORT },
+    Value = State.candyCaneCollectMode,
+    Callback = function(rawMode)
+        local mode = normalizeSingleChoice(rawMode)
+        if mode == CANDY_MODE_HYBRID or mode == CANDY_MODE_TELEPORT then
+            State.candyCaneCollectMode = mode
+            scheduleAutoSave()
+        end
+    end,
+})
+
+EventTab:Slider({
+    Title = "تأخير الانتقال بين العناصر (ثانية)",
+    Step = 0.05,
+    Value = { Min = 0.05, Max = 2, Default = State.candyCaneDelay },
+    Callback = function(v)
+        State.candyCaneDelay = v
+        scheduleAutoSave()
+    end,
+})
+
+EventTab:Toggle({
+    Title = "العودة لمكانك الأصلي بعد الانتقال",
+    Value = State.candyCaneReturnAfter,
+    Callback = function(s)
+        State.candyCaneReturnAfter = s
+        scheduleAutoSave()
+    end,
+})
+
+EventTab:Toggle({
+    Title = "تفعيل تجميع Candy Cane تلقائياً",
+    Value = State.autoCandyCaneEnabled,
+    Callback = function(s)
+        State.autoCandyCaneEnabled = s
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+EventTab:Button({
+    Title = "تجميع الموجود الآن",
+    Callback = function()
+        task.spawn(function() collectCandyCanesOnce(true) end)
     end,
 })
 
