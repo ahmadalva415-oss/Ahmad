@@ -1,5 +1,5 @@
 -- =========================================================================
---  ASH₃ Hub • Grow a Garden (Christmas & Fall + Collapsible + Sections)
+--  ASH₃ Hub • Grow a Garden (Christmas & Fall + Harvest Speed Control)
 -- =========================================================================
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -1269,208 +1269,6 @@ local function createFloatingLogoToggle()
             if dragMoved then scheduleAutoSave() else toggleMainMenu() end
         end
     end))
-end
-
--- نظام الأقسام المطوية (+) المتوافق مع WindUI
-local function formatControlCount(n)
-    if n <= 0 then return "محتوى" end
-    if n == 1 then return "عنصر واحد" end
-    if n == 2 then return "عنصران" end
-    if n <= 10 then return tostring(n) .. " عناصر" end
-    return tostring(n) .. " عنصر"
-end
-
-local function getElementMainGui(element)
-    if not element or type(element) ~= "table" then return nil end
-    if element.UIElements then
-        if typeof(element.UIElements.Main) == "Instance" and element.UIElements.Main:IsA("GuiObject") then
-            return element.UIElements.Main
-        end
-        if typeof(element.UIElements.Frame) == "Instance" and element.UIElements.Frame:IsA("GuiObject") then
-            return element.UIElements.Frame
-        end
-        if typeof(element.UIElements.Button) == "Instance" and element.UIElements.Button:IsA("GuiObject") then
-            return element.UIElements.Button
-        end
-        for _, v in pairs(element.UIElements) do
-            if typeof(v) == "Instance" and v:IsA("GuiObject") then
-                return v
-            end
-        end
-    end
-    return nil
-end
-
-local function findTabContainer(tab, element)
-    if tab and type(tab) == "table" and tab.UIElements then
-        local cf = tab.UIElements.ContainerFrame or tab.UIElements.ContentFrame or tab.UIElements.ScrollingFrame
-        if cf and typeof(cf) == "Instance" then
-            return cf
-        end
-    end
-    local startObj = getElementMainGui(element)
-    local curr = startObj and startObj.Parent
-    while curr do
-        if curr:IsA("ScrollingFrame") or curr:FindFirstChildWhichIsA("UIListLayout") then
-            return curr
-        end
-        curr = curr.Parent
-    end
-    return nil
-end
-
-local function updateGroupHeaderVisual(group)
-    local prefix = group.opened and "−  " or "+  "
-    local newTitle = prefix .. group.title
-    local newDesc = group.opened and "اضغط لإغلاق القسم" or ("اضغط للفتح (" .. formatControlCount(group.controlCount) .. ")")
-    if group.headerBtn then
-        pcall(function()
-            if type(group.headerBtn.SetTitle) == "function" then
-                group.headerBtn:SetTitle(newTitle)
-            end
-        end)
-        pcall(function()
-            if type(group.headerBtn.SetDesc) == "function" then
-                group.headerBtn:SetDesc(newDesc)
-            end
-        end)
-        local mainGui = getElementMainGui(group.headerBtn)
-        if mainGui then
-            for _, d in ipairs(mainGui:GetDescendants()) do
-                if d:IsA("TextLabel") then
-                    if d.Text == group.lastTitle then
-                        d.Text = newTitle
-                    elseif d.Text == group.lastDesc then
-                        d.Text = newDesc
-                    end
-                end
-            end
-        end
-    end
-    group.lastTitle = newTitle
-    group.lastDesc = newDesc
-end
-
-local function applyGroupVisibility(group)
-    for _, inst in ipairs(group.items) do
-        if inst and inst.Parent and inst:IsA("GuiObject") then
-            inst.Visible = group.opened
-        end
-    end
-    updateGroupHeaderVisual(group)
-end
-
-local function createCollapsibleGroup(tab, title, defaultOpened)
-    local group = {
-        tab = tab,
-        title = title,
-        opened = defaultOpened == true,
-        items = {},
-        itemSet = {},
-        controlCount = 0,
-        container = nil,
-        headerBtn = nil,
-        lastTitle = "",
-        lastDesc = "",
-    }
-
-    local initPrefix = group.opened and "−  " or "+  "
-    group.lastTitle = initPrefix .. title
-    group.lastDesc = group.opened and "اضغط لإغلاق القسم" or "اضغط للفتح"
-
-    group.headerBtn = tab:Button({
-        Title = group.lastTitle,
-        Desc = group.lastDesc,
-        Callback = function()
-            group.opened = not group.opened
-            applyGroupVisibility(group)
-        end,
-    })
-
-    group.container = findTabContainer(tab, group.headerBtn)
-
-    local function registerItem(obj)
-        if obj and typeof(obj) == "Instance" and obj:IsA("GuiObject") and not group.itemSet[obj] then
-            local headerMain = getElementMainGui(group.headerBtn)
-            if obj ~= headerMain and (not headerMain or not headerMain:IsDescendantOf(obj)) then
-                group.itemSet[obj] = true
-                table.insert(group.items, obj)
-                obj.Visible = group.opened
-            end
-        end
-    end
-
-    local function addWrapped(methodName, countAsControl, ...)
-        local container = group.container or findTabContainer(tab, group.headerBtn)
-        group.container = container
-
-        local before = {}
-        local hadBeforeSnapshot = false
-        if container then
-            hadBeforeSnapshot = true
-            for _, child in ipairs(container:GetChildren()) do
-                before[child] = true
-            end
-        end
-
-        local elem = tab[methodName](tab, ...)
-
-        if not container then
-            container = findTabContainer(tab, elem) or findTabContainer(tab, group.headerBtn)
-            group.container = container
-        end
-
-        local mainGui = getElementMainGui(elem)
-        local addedAny = false
-        if container and hadBeforeSnapshot then
-            for _, child in ipairs(container:GetChildren()) do
-                if not before[child] and child:IsA("GuiObject") then
-                    registerItem(child)
-                    addedAny = true
-                end
-            end
-        elseif mainGui and container then
-            local topChild = mainGui
-            while topChild and topChild.Parent and topChild.Parent ~= container do
-                topChild = topChild.Parent
-            end
-            if topChild and topChild.Parent == container then
-                registerItem(topChild)
-                addedAny = true
-            end
-        end
-
-        if mainGui and not addedAny then
-            registerItem(mainGui)
-        end
-
-        if countAsControl then
-            group.controlCount = group.controlCount + 1
-        end
-        updateGroupHeaderVisual(group)
-        return elem
-    end
-
-    function group:Section(cfg) return addWrapped("Section", false, cfg) end
-    function group:Paragraph(cfg) return addWrapped("Paragraph", false, cfg) end
-    function group:Toggle(cfg) return addWrapped("Toggle", true, cfg) end
-    function group:Button(cfg) return addWrapped("Button", true, cfg) end
-    function group:Dropdown(cfg) return addWrapped("Dropdown", true, cfg) end
-    function group:Slider(cfg) return addWrapped("Slider", true, cfg) end
-    function group:Input(cfg) return addWrapped("Input", true, cfg) end
-    function group:Colorpicker(cfg) return addWrapped("Colorpicker", true, cfg) end
-    function group:SetOpened(state)
-        group.opened = state == true
-        applyGroupVisibility(group)
-    end
-
-    task.defer(function()
-        if State.scriptAlive then
-            applyGroupVisibility(group)
-        end
-    end)
-
-    return group
 end
 
 local function createSelectAllDropdown(tab, config)
@@ -2940,1412 +2738,1645 @@ task.spawn(function()
     trackConnection(playerGui.DescendantAdded:Connect(hookGuiElement))
 end)
 
--- [10] منطق الأتمتة والتجميع والشراء والزراعة والجرافة
-local Actions = {}
-
-function Actions.buildNameSet(selectedList, customText)
-    local set = {}
-    local hasAny = false
-    for _, name in ipairs(extractSelectedList(selectedList, Lists.AllFruits, false)) do
-        local norm = normalizeName(name):gsub("%s+seed$", "")
-        if norm ~= "" then
-            set[norm] = true
-            local noFestive = norm:gsub("^festive%s+", "")
-            if noFestive ~= "" then set[noFestive] = true end
-            hasAny = true
+local function isChristmasCounterDone(rawText)
+    local txt = string.lower(rawText or "")
+    if string.find(txt, "complete", 1, true) then
+        return true, true
+    end
+    local curStr, maxStr = string.match(txt, "(%d+)%s*/%s*(%d+)")
+    if curStr and maxStr then
+        local cur, max = tonumber(curStr), tonumber(maxStr)
+        if max and max > 0 then
+            return cur >= max, true
         end
     end
-    if type(customText) == "string" and customText ~= "" then
-        for token in string.gmatch(customText, "[^,\n]+") do
-            local norm = normalizeName(token):gsub("%s+seed$", "")
-            if norm ~= "" then
-                set[norm] = true
-                local noFestive = norm:gsub("^festive%s+", "")
-                if noFestive ~= "" then set[noFestive] = true end
-                hasAny = true
-            end
-        end
-    end
-    return set, hasAny
+    return false, false
 end
 
-function Actions.buildMutationFilter(selectedMutList)
-    local arr, seen = normalizeDropdownSelection(selectedMutList)
-    if seen[SELECT_ALL_LABEL] then
-        return { all = true, hasFilter = false, wantsNormal = true, set = {} }
-    end
-    local set = {}
-    local wantsNormal = false
-    for _, item in ipairs(arr) do
-        if item == NO_MUTATION_LABEL then
-            wantsNormal = true
-        else
-            local norm = normalizeName(item)
-            if norm ~= "" then
-                set[norm] = true
-                local compact = norm:gsub("%s+", "")
-                if compact ~= "" then set[compact] = true end
-            end
+local function isChristmasGiftComplete()
+    if State.cachedCompleteLabel and State.cachedCompleteLabel.Parent then
+        local isDone, matched = isChristmasCounterDone(State.cachedCompleteLabel.Text)
+        if matched then
+            if isDone then return true end
+            State.pauseSubmitUntil = 0
+            return false
         end
     end
-    return {
-        all = false,
-        hasFilter = wantsNormal or (next(set) ~= nil),
-        wantsNormal = wantsNormal,
-        set = set,
-    }
+    if os.clock() - State.lastScanTime >= 3 then
+        State.lastScanTime = os.clock()
+        local fallbackObj, fallbackDone = nil, false
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("TextLabel") then
+                local gui = obj:FindFirstAncestorWhichIsA("SurfaceGui") or obj:FindFirstAncestorWhichIsA("BillboardGui")
+                if gui then
+                    local isDone, matched = isChristmasCounterDone(obj.Text)
+                    if matched then
+                        local exactMatch = false
+                        local looseMatch = false
+                        for _, sibling in ipairs(gui:GetDescendants()) do
+                            if sibling:IsA("TextLabel") then
+                                local sTxt = string.lower(sibling.Text or "")
+                                if string.find(sTxt, "christmas plants", 1, true) or string.find(sTxt, "christmas gift", 1, true) then
+                                    exactMatch = true
+                                    break
+                                elseif string.find(sTxt, "christmas", 1, true) or string.find(sTxt, "gift", 1, true) then
+                                    looseMatch = true
+                                end
+                            end
+                        end
+                        if exactMatch then
+                            State.cachedCompleteLabel = obj
+                            if not isDone then
+                                State.pauseSubmitUntil = 0
+                            end
+                            return isDone
+                        elseif looseMatch and not fallbackObj then
+                            fallbackObj = obj
+                            fallbackDone = isDone
+                        end
+                    end
+                end
+            end
+        end
+        if fallbackObj then
+            State.cachedCompleteLabel = fallbackObj
+            if not fallbackDone then
+                State.pauseSubmitUntil = 0
+            end
+            return fallbackDone
+        end
+    end
+    return os.clock() < State.pauseSubmitUntil
 end
 
-function Actions.fruitMatchesMutationFilter(fruit, mutFilter)
-    if not mutFilter or not mutFilter.hasFilter or mutFilter.all then
-        return true
+local function buyBatchOnce(targets, isEnabledFn, buyRemoteFn, shopTag)
+    if not State.scriptAlive or #targets == 0 then return 0 end
+    local sent = 0
+    for _, itemName in ipairs(targets) do
+        if not State.scriptAlive or (isEnabledFn and not isEnabledFn()) then break end
+        sent = sent + 1
+        task.spawn(function() pcall(function() buyRemoteFn(itemName) end) end)
     end
+    if sent > 0 and State.discordWebhookEnabled and State.webhookNotifyBuy and shopTag then
+        local previewItems = {}
+        for idx = 1, math.min(#targets, 6) do table.insert(previewItems, targets[idx]) end
+        local suffix = (#targets > 6) and (" و +" .. tostring(#targets - 6) .. " عناصر أخرى") or ""
+        sendDiscordWebhook(
+            "🛒 شراء تلقائي (" .. shopTag .. ")",
+            "العناصر المحددة (" .. tostring(sent) .. "):\n**" .. table.concat(previewItems, "**, **") .. "**" .. suffix,
+            5763719,
+            "buy_" .. shopTag,
+            8
+        )
+    end
+    return sent
+end
+
+local function buildSpecificFruitSet()
+    local set = {}
+    for _, name in ipairs(extractSelectedList(State.selectedSpecificFruits, Lists.AllFruits, false)) do
+        local norm = normalizeName(name)
+        if norm ~= "" then set[norm] = true end
+    end
+    local typed = normalizeName(State.customFruitName)
+    if typed ~= "" then set[typed] = true end
+    return set
+end
+
+local function doesFruitMatchHarvestFilter(fruit)
+    if State.harvestMinWeight > 0 then
+        local w = getFruitWorldWeight(fruit)
+        if w > 0 and w < State.harvestMinWeight then return false end
+    end
+    local arr, seen = normalizeDropdownSelection(State.selectedTakeMutations)
+    if seen[SELECT_ALL_LABEL] or #arr == 0 then return true end
     local activeMuts = getFruitActiveMutations(fruit)
-    if mutFilter.wantsNormal and not next(activeMuts) then
-        return true
-    end
-    for key in pairs(activeMuts) do
-        if mutFilter.set[key] then
-            return true
-        end
+    if seen[NO_MUTATION_LABEL] and not next(activeMuts) then return true end
+    for _, m in ipairs(arr) do
+        local lm = normalizeName(m)
+        if activeMuts[lm] or activeMuts[lm:gsub("%s+", "")] then return true end
     end
     return false
 end
 
-function Actions.harvestSpecificOnce()
-    local targetSet, hasTargets = Actions.buildNameSet(State.selectedSpecificFruits, State.customFruitName)
-    local mutFilter = Actions.buildMutationFilter(State.selectedTakeMutations)
-    local minW = tonumber(State.harvestMinWeight) or 0
-    if not hasTargets and not mutFilter.hasFilter and minW <= 0 then
-        return 0
-    end
-    return collectFruitsWithOptions(targetSet, not hasTargets, function(fruit)
-        if minW > 0 and getFruitWorldWeight(fruit) < minW then
-            return false
-        end
-        return Actions.fruitMatchesMutationFilter(fruit, mutFilter)
-    end, State.harvestSpeed)
-end
-
-function Actions.harvestChristmasOnce()
-    if not State.scriptAlive or not canCollectWithBackpackCheck() then return 0 end
-    local collectRemote = getCollectRemote()
-    if not collectRemote then return 0 end
-
-    local fruitsToCollect = {}
-    for _, plantsFolder in ipairs(getPlayerPlantsFolders()) do
-        for _, plant in ipairs(plantsFolder:GetChildren()) do
-            local plantIsXmas = isChristmasEventFruit(plant.Name)
-            local fruitsContainer = plant:FindFirstChild("Fruits")
-            if fruitsContainer then
-                for _, fruit in ipairs(fruitsContainer:GetChildren()) do
-                    if (plantIsXmas or isChristmasEventFruit(fruit.Name)) and isHarvestableInstance(fruit) then
-                        table.insert(fruitsToCollect, fruit)
-                    end
-                end
-            elseif plantIsXmas and isHarvestableInstance(plant) then
-                table.insert(fruitsToCollect, plant)
-            end
-        end
-    end
-
-    if #fruitsToCollect == 0 then return 0 end
-    local speedCfg = HARVEST_SPEED_PRESETS[State.christmasHarvestSpeed] or HARVEST_SPEED_PRESETS[HARVEST_SPEED_FAST]
-    local stepSize = speedCfg.batchSize or 25
-    local count = 0
-    for i = 1, #fruitsToCollect, stepSize do
-        if not State.scriptAlive or not canCollectWithBackpackCheck() then break end
-        local batch = {}
-        for j = i, math.min(i + stepSize - 1, #fruitsToCollect) do
-            table.insert(batch, fruitsToCollect[j])
-        end
-        pcall(function() collectRemote:FireServer(batch) end)
-        count = count + #batch
-        if speedCfg.batchWait <= 0 then task.wait() else task.wait(speedCfg.batchWait) end
-    end
-    return count
-end
-
-function Actions.findRemoteByNames(candidateNames, searchChristmasFolder)
-    local ge = getGameEvents()
-    if not ge then return nil end
-    for _, rName in ipairs(candidateNames) do
-        local rem = ge:FindFirstChild(rName)
-        if rem then return rem end
-    end
-    if searchChristmasFolder then
-        local events = ge:FindFirstChild("Events")
-        local xmas = events and events:FindFirstChild("Christmas2026Event")
-        if xmas then
-            for _, rName in ipairs(candidateNames) do
-                local rem = xmas:FindFirstChild(rName, true)
-                if rem and rem:IsA("RemoteEvent") then return rem end
-            end
-        end
-    end
-    return nil
-end
-
-function Actions.buyItemList(items, remote)
-    if not remote or type(items) ~= "table" or #items == 0 then return end
-    for _, itemName in ipairs(items) do
-        if not State.scriptAlive then break end
-        pcall(function() remote:FireServer(itemName) end)
-        task.wait(0.05)
-    end
-end
-
-function Actions.autoBuyPass()
-    if not State.scriptAlive then return end
-    if State.autoBuyShopSeedEnabled then
-        local items = extractSelectedList(State.selectedShopSeeds, Lists.ShopSeeds, State.buyAllShopSeeds)
-        local rem = Actions.findRemoteByNames({ "BuySeedStock", "BuySeed" }, false)
-        Actions.buyItemList(items, rem)
-    end
-    if State.autoBuyGearEnabled then
-        local items = extractSelectedList(State.selectedGears, Lists.GearItems, State.buyAllGear)
-        local rem = Actions.findRemoteByNames({ "BuyGearStock", "BuyGear" }, false)
-        Actions.buyItemList(items, rem)
-    end
-    if State.autoBuyEggEnabled then
-        local items = extractSelectedList(State.selectedEggs, Lists.PetEggs, State.buyAllEggs)
-        local rem = Actions.findRemoteByNames({ "BuyPetEgg", "BuyEgg" }, false)
-        Actions.buyItemList(items, rem)
-    end
-    if State.autoBuyEnabled then
-        local items = extractSelectedList(State.selectedSeeds, Lists.ChristmasSeeds, State.buyAllSeeds)
-        local rem = Actions.findRemoteByNames({ "BuyEventShopStock", "BuyChristmasSeed", "BuySeedStock" }, true)
-        Actions.buyItemList(items, rem)
-    end
-    if State.autoBuyJingleEnabled then
-        local items = extractSelectedList(State.selectedJingleItems, Lists.JingleBellsItems, State.buyAllJingle)
-        local rem = Actions.findRemoteByNames({ "BuyEventShopStock", "BuyJingleStock", "BuyEventItem" }, true)
-        Actions.buyItemList(items, rem)
-    end
-end
-
-function Actions.findPlantSpotPosition()
-    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if State.autoPlantMode == PLANT_MODE_UNDER_PLAYER then
-        return hrp and (hrp.Position - Vector3.new(0, 2.5, 0)) or Vector3.new(0, 2, 0)
-    end
-    local farms = getPlayerFarms()
-    local farm = farms[1]
-    if farm then
-        local imp = farm:FindFirstChild("Important")
-        local locFolder = imp and (imp:FindFirstChild("Plant_Locations") or imp:FindFirstChild("Can_Plant"))
-        if locFolder then
-            local parts = {}
-            for _, d in ipairs(locFolder:GetDescendants()) do
-                if d:IsA("BasePart") then table.insert(parts, d) end
-            end
-            if #parts > 0 then
-                local chosen = parts[math.random(1, #parts)]
-                local rx = (math.random() - 0.5) * math.max(2, chosen.Size.X * 0.8)
-                local rz = (math.random() - 0.5) * math.max(2, chosen.Size.Z * 0.8)
-                return (chosen.CFrame * CFrame.new(rx, chosen.Size.Y * 0.5, rz)).Position
-            end
-        end
-        local ok, cf = pcall(function() return farm:GetPivot() end)
-        if ok and cf then
-            return cf.Position + Vector3.new(math.random(-15, 15), 0, math.random(-15, 15))
-        end
-    end
-    return hrp and (hrp.Position + Vector3.new(math.random(-10, 10), -2.5, math.random(-10, 10))) or Vector3.new(0, 2, 0)
-end
-
-function Actions.autoPlantPass()
-    if not State.scriptAlive then return end
-    local targetSet, hasTargets = Actions.buildNameSet(State.selectedPlantFruits, State.customPlantFruitName)
-    if not hasTargets then return end
-    local ge = getGameEvents()
-    local plantRemote = ge and ge:FindFirstChild("Plant_RE")
-    if not plantRemote then return end
-
-    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    local speedCfg = PLANT_SPEED_PRESETS[State.autoPlantSpeed] or PLANT_SPEED_PRESETS[PLANT_SPEED_MEDIUM]
-
-    local seeds = {}
-    for _, container in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
-        if container then
-            for _, tool in ipairs(container:GetChildren()) do
-                if tool:IsA("Tool") and string.find(string.lower(tool.Name), "seed", 1, true) then
-                    local clean = tool.Name:gsub("%b[]", ""):gsub("%s*[xX]%d+%s*$", ""):gsub("%s+[Ss]eed$", ""):gsub("^%s+", ""):gsub("%s+$", "")
-                    local norm = normalizeName(clean)
-                    local noFestive = norm:gsub("^festive%s+", "")
-                    if targetSet[norm] or targetSet[noFestive] then
-                        table.insert(seeds, { tool = tool, seedName = clean })
-                    end
-                end
-            end
-        end
-    end
-
-    for _, entry in ipairs(seeds) do
-        if not State.scriptAlive or not State.autoPlantEnabled then break end
-        if entry.tool.Parent ~= LocalPlayer.Character then
-            pcall(function() hum:EquipTool(entry.tool) end)
-            task.wait(speedCfg.equipWait)
-        end
-        local pos = Actions.findPlantSpotPosition()
-        pcall(function() plantRemote:FireServer(pos, entry.seedName) end)
-        task.wait(speedCfg.betweenSeeds)
-    end
-end
-
-function Actions.autoShovelPass()
-    if not State.scriptAlive then return end
-    local targetSet, hasTargets = Actions.buildNameSet(State.selectedShovelFruits, State.customShovelFruitName)
-    local mutFilter = Actions.buildMutationFilter(State.selectedShovelMutations)
-    if not hasTargets and not mutFilter.hasFilter then return end
-
+local function shovelMatchingFruitsOnce(notifyResult)
+    if not State.scriptAlive then return 0 end
     local ge = getGameEvents()
     local removeRemote = ge and ge:FindFirstChild("Remove_Item")
-    if not removeRemote then return end
+    if not removeRemote then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "لم يتم العثور على ريموت Remove_Item!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+    local targetFruitSet = {}
+    for _, name in ipairs(extractSelectedList(State.selectedShovelFruits, Lists.AllFruits, false)) do
+        local norm = normalizeName(name)
+        if norm ~= "" then targetFruitSet[norm] = true end
+    end
+    local typed = normalizeName(State.customShovelFruitName)
+    if typed ~= "" then targetFruitSet[typed] = true end
+    if not next(targetFruitSet) then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "اختر الفاكهة أولاً من القائمة!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
 
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local bp = LocalPlayer:FindFirstChild("Backpack")
-    local shovelTool = nil
-    for _, container in ipairs({ char, bp }) do
+    local mArr, mSeen = normalizeDropdownSelection(State.selectedShovelMutations)
+    local hasAllMuts = mSeen[SELECT_ALL_LABEL] == true
+    if not hasAllMuts and #mArr == 0 then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "اختر التطويرة المستهدفة أولاً!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+
+    local targets = {}
+    for _, plantsFolder in ipairs(getPlayerPlantsFolders()) do
+        for _, plant in ipairs(plantsFolder:GetChildren()) do
+            if targetFruitSet[normalizeName(plant.Name)] then
+                local fc = plant:FindFirstChild("Fruits")
+                for _, fruit in ipairs(fc and fc:GetChildren() or { plant }) do
+                    if fruit:IsA("Model") or fruit:IsA("BasePart") then
+                        local wOk = true
+                        if State.shovelMaxWeight > 0 then
+                            local w = getFruitWorldWeight(fruit)
+                            if w > State.shovelMaxWeight then wOk = false end
+                        end
+                        if wOk then
+                            local active = getFruitActiveMutations(fruit)
+                            local matched = hasAllMuts or (mSeen[NO_MUTATION_LABEL] and not next(active))
+                            if not matched then
+                                for _, m in ipairs(mArr) do
+                                    local lm = normalizeName(m)
+                                    if active[lm] or active[lm:gsub("%s+", "")] then matched = true break end
+                                end
+                            end
+                            local okRule = (State.autoShovelCondition == SHOVEL_COND_WITHOUT) and (not matched) or matched
+                            if okRule then table.insert(targets, fruit) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #targets == 0 then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الجرافة", Content = "لا توجد فواكه مطابقة حالياً", Icon = "search", Duration = 2 }) end
+        return 0
+    end
+
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    for _, container in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
         if container then
-            for _, tool in ipairs(container:GetChildren()) do
-                if tool:IsA("Tool") and string.find(string.lower(tool.Name), "shovel", 1, true) then
-                    shovelTool = tool
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") and string.find(string.lower(child.Name), "shovel", 1, true) then
+                    if hum and child.Parent ~= LocalPlayer.Character then pcall(function() hum:EquipTool(child) end) task.wait(0.06) end
                     break
                 end
             end
         end
-        if shovelTool then break end
-    end
-    if shovelTool and hum and shovelTool.Parent ~= char then
-        pcall(function() hum:EquipTool(shovelTool) end)
-        task.wait(0.1)
     end
 
-    local maxW = tonumber(State.shovelMaxWeight) or 0
-    local removed = 0
-    for _, plantsFolder in ipairs(getPlayerPlantsFolders()) do
-        if removed >= 20 or not State.scriptAlive or not State.autoShovelEnabled then break end
-        for _, plant in ipairs(plantsFolder:GetChildren()) do
-            if removed >= 20 or not State.scriptAlive or not State.autoShovelEnabled then break end
-            local plantNorm = normalizeName(plant.Name)
-            local plantNoFestive = plantNorm:gsub("^festive%s+", "")
-            local nameMatches = (not hasTargets) or targetSet[plantNorm] or targetSet[plantNoFestive]
-            if nameMatches then
-                local fc = plant:FindFirstChild("Fruits")
-                local targets = fc and fc:GetChildren() or { plant }
-                for _, inst in ipairs(targets) do
-                    if removed >= 20 or not State.scriptAlive or not State.autoShovelEnabled then break end
-                    if inst:IsA("Model") or inst:IsA("BasePart") then
-                        local weightOk = (maxW <= 0) or (getFruitWorldWeight(inst) <= maxW)
-                        if weightOk then
-                            local hasMut = Actions.fruitMatchesMutationFilter(inst, mutFilter)
-                            local shouldDelete = false
-                            if not mutFilter.hasFilter then
-                                shouldDelete = (State.autoShovelCondition == SHOVEL_COND_HAS)
-                            elseif State.autoShovelCondition == SHOVEL_COND_HAS then
-                                shouldDelete = hasMut
-                            else
-                                shouldDelete = not hasMut
-                            end
-                            if shouldDelete then
-                                pcall(function() removeRemote:FireServer(inst) end)
-                                removed = removed + 1
-                                task.wait(0.08)
-                            end
+    local removedCount = 0
+    for idx, fruitInst in ipairs(targets) do
+        if not State.scriptAlive then break end
+        if fruitInst and fruitInst.Parent and pcall(function() removeRemote:FireServer(fruitInst) end) then
+            removedCount = removedCount + 1
+            if idx % 10 == 0 then task.wait(0.04) end
+        end
+    end
+    if notifyResult then
+        notifyUser({ Title = "ASH₃ - الجرافة", Content = "تم حذف (" .. tostring(removedCount) .. ") فاكهة مطابقة!", Icon = "trash-2", Duration = 2 })
+    end
+    return removedCount
+end
+
+local function getFarmSoilParts()
+    local parts = {}
+    for _, farm in ipairs(getPlayerFarms()) do
+        local important = farm:FindFirstChild("Important")
+        if important then
+            local plantLocs = important:FindFirstChild("Plant_Locations")
+            if plantLocs then
+                for _, obj in ipairs(plantLocs:GetDescendants()) do
+                    if obj:IsA("BasePart") then table.insert(parts, obj) end
+                end
+            end
+            if #parts == 0 then
+                for _, obj in ipairs(important:GetDescendants()) do
+                    if obj:IsA("BasePart") then
+                        local n = string.lower(obj.Name)
+                        if string.find(n, "can_plant", 1, true) or string.find(n, "dirt", 1, true) or string.find(n, "soil", 1, true) then
+                            table.insert(parts, obj)
                         end
                     end
                 end
             end
         end
     end
+    return parts
 end
 
-function Actions.findCandyCanes()
-    local list, seen = {}, {}
-    local function tryAdd(obj)
-        if not obj or seen[obj] then return end
-        if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
-        if Players:GetPlayerFromCharacter(obj) then return end
-        seen[obj] = true
-        table.insert(list, obj)
+local function getPlantingPosition(mode)
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if mode == PLANT_MODE_RANDOM then
+        local soilParts = getFarmSoilParts()
+        if #soilParts > 0 then
+            local chosen = soilParts[math.random(1, #soilParts)]
+            local halfX = math.max(0.5, (chosen.Size.X * 0.5) - 0.8)
+            local halfZ = math.max(0.5, (chosen.Size.Z * 0.5) - 0.8)
+            return Vector3.new(
+                chosen.Position.X + (math.random() * 2 - 1) * halfX,
+                chosen.Position.Y + (chosen.Size.Y * 0.5),
+                chosen.Position.Z + (math.random() * 2 - 1) * halfZ
+            )
+        end
+        local basePos = hrp and hrp.Position or Vector3.new(0, 3, 0)
+        return Vector3.new(basePos.X + math.random(-16, 16), 0.1355257, basePos.Z + math.random(-16, 16))
     end
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        local ln = string.lower(obj.Name or "")
-        if ln == "floatingcollectable" or string.find(ln, "floatingcollectable", 1, true)
-            or ln == "candy cane" or ln == "candycane"
-        then
-            if obj:IsA("Model") or obj:IsA("BasePart") then
-                if not obj:FindFirstAncestorOfClass("Tool") and not (obj.Parent and Players:GetPlayerFromCharacter(obj.Parent)) then
-                    tryAdd(obj)
+    if not hrp then return nil end
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = { char }
+    local rayResult = workspace:Raycast(hrp.Position + Vector3.new(0, 1, 0), Vector3.new(0, -15, 0), rayParams)
+    if rayResult then return Vector3.new(hrp.Position.X, rayResult.Position.Y, hrp.Position.Z) end
+    local soilParts = getFarmSoilParts()
+    local fallbackY = (#soilParts > 0) and (soilParts[1].Position.Y + soilParts[1].Size.Y * 0.5) or 0.1355257
+    return Vector3.new(hrp.Position.X, fallbackY, hrp.Position.Z)
+end
+
+local function plantSelectedSeedsOnce(notifyResult)
+    if not State.scriptAlive then return 0 end
+    local ge = getGameEvents()
+    local plantRemote = ge and ge:FindFirstChild("Plant_RE")
+    if not plantRemote then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الزراعة", Content = "لم يتم العثور على ريموت الزراعة Plant_RE!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+
+    local targetSet = {}
+    for _, name in ipairs(extractSelectedList(State.selectedPlantFruits, Lists.AllFruits, false)) do
+        local norm = normalizeName(name)
+        if norm ~= "" then targetSet[norm] = true end
+    end
+    local typed = normalizeName(State.customPlantFruitName):gsub("%s+seed$", "")
+    if typed ~= "" then targetSet[typed] = true end
+    if not next(targetSet) then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الزراعة", Content = "اختر البذور للزراعة أولاً!", Icon = "alert-circle", Duration = 2 }) end
+        return 0
+    end
+
+    local matches, seenTools = {}, {}
+    for _, container in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") and not seenTools[child] then
+                    local rawName = child.Name or ""
+                    local plantVal = child:FindFirstChild("Plant_Name")
+                    local attrPlant = child:GetAttribute("Plant_Name") or child:GetAttribute("Seed")
+                    local isSeed = (plantVal ~= nil) or (type(attrPlant) == "string" and attrPlant ~= "") or (string.find(string.lower(rawName), "seed", 1, true) ~= nil)
+                    if isSeed then
+                        local pn = (plantVal and plantVal:IsA("StringValue") and plantVal.Value ~= "" and plantVal.Value)
+                            or (type(attrPlant) == "string" and attrPlant ~= "" and attrPlant)
+                            or rawName:gsub("%b[]", ""):gsub("%s*[xX]%d+%s*$", ""):gsub("%s+[Ss]eed%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                        if pn ~= "" and targetSet[normalizeName(pn)] then
+                            seenTools[child] = true
+                            table.insert(matches, { tool = child, plantName = pn })
+                        end
+                    end
                 end
             end
         end
     end
-    return list
+
+    if #matches == 0 then
+        if notifyResult then notifyUser({ Title = "ASH₃ - الزراعة", Content = "لا توجد بذور مطابقة في حقيبتك!", Icon = "search", Duration = 2 }) end
+        return 0
+    end
+
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    local plantedCount = 0
+    for _, entry in ipairs(matches) do
+        if not State.scriptAlive then break end
+        local speedCfg = PLANT_SPEED_PRESETS[State.autoPlantSpeed] or PLANT_SPEED_PRESETS[PLANT_SPEED_MEDIUM]
+        local pos = getPlantingPosition(State.autoPlantMode)
+        if pos then
+            if hum and entry.tool and entry.tool.Parent ~= LocalPlayer.Character then
+                pcall(function() hum:EquipTool(entry.tool) end)
+                if speedCfg.equipWait > 0.015 then task.wait(speedCfg.equipWait) end
+            end
+            if pcall(function() plantRemote:FireServer(pos, entry.plantName) end) then plantedCount = plantedCount + 1 end
+            if speedCfg.betweenSeeds <= 0.015 then task.wait() else task.wait(speedCfg.betweenSeeds) end
+        end
+    end
+
+    if notifyResult then
+        notifyUser({
+            Title = "ASH₃ - الزراعة",
+            Content = plantedCount > 0 and ("تمت زراعة (" .. tostring(plantedCount) .. ") بذرة بنجاح!") or "تعذّر تحديد موقع الزراعة",
+            Icon = "sprout",
+            Duration = 2,
+        })
+    end
+    return plantedCount
 end
 
-function Actions.triggerCollectable(target, hrp)
-    local prompt = target:FindFirstChildWhichIsA("ProximityPrompt", true)
-    if prompt and type(fireproximityprompt) == "function" then
-        pcall(function() fireproximityprompt(prompt) end)
+local function submitAllChristmasFruits()
+    if not State.scriptAlive or isChristmasGiftComplete() then return false end
+    local ge = getGameEvents()
+    local events = ge and ge:FindFirstChild("Events")
+    local xmas = events and events:FindFirstChild("Christmas2026Event")
+    local submitRemote = xmas and xmas:FindFirstChild("ChristmasGiftV2_SubmitAll")
+    if not submitRemote then return false end
+    local ok = pcall(function()
+        submitRemote:FireServer()
+    end)
+    return ok
+end
+
+local lastCandyVisit = setmetatable({}, { __mode = "k" })
+local activeCandyTween = nil
+
+local function cancelActiveCandyTween()
+    if activeCandyTween then
+        pcall(function() activeCandyTween:Cancel() end)
+        activeCandyTween = nil
     end
-    local part = target:IsA("BasePart") and target or target:FindFirstChildWhichIsA("BasePart", true)
-    if part and hrp and type(firetouchinterest) == "function" then
+end
+
+local function getCandyTargetCFrame(item)
+    local part = getEspAdornee(item)
+    if part then
+        return part.CFrame, part
+    end
+    if item:IsA("Model") then
+        local ok, cf = pcall(function() return item:GetPivot() end)
+        if ok and cf then
+            return cf, nil
+        end
+    end
+    return nil, nil
+end
+
+local function interactWithCandyItem(hrp, item)
+    local interacted = false
+    local prompt = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt and prompt.Enabled and type(fireproximityprompt) == "function" then
+        pcall(function() fireproximityprompt(prompt) end)
+        interacted = true
+    end
+    if not interacted and type(firetouchinterest) == "function" and hrp and hrp.Parent then
+        local touchObj = item:FindFirstChildWhichIsA("TouchTransmitter", true)
+        local touchPart = touchObj and touchObj.Parent
+        if touchPart and touchPart:IsA("BasePart") then
+            pcall(function()
+                firetouchinterest(hrp, touchPart, 0)
+                task.wait(0.03)
+                firetouchinterest(hrp, touchPart, 1)
+            end)
+            interacted = true
+        end
+    end
+    return interacted
+end
+
+local function tweenCharacterToCFrame(hrp, targetCf, allowCheckFn)
+    if not hrp or not hrp.Parent or not targetCf then return false end
+    local dist = (hrp.Position - targetCf.Position).Magnitude
+    local speed = math.max(10, tonumber(State.candyCaneTweenSpeed) or 45)
+    local duration = math.clamp(dist / speed, 0.05, 12)
+    cancelActiveCandyTween()
+
+    local wasAnchored = hrp.Anchored
+    local tw = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { CFrame = targetCf })
+    activeCandyTween = tw
+
+    local okPlay = pcall(function()
+        hrp.Anchored = true
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        tw:Play()
+    end)
+    if not okPlay then
+        if hrp.Parent then pcall(function() hrp.Anchored = wasAnchored end) end
+        if activeCandyTween == tw then activeCandyTween = nil end
+        return false
+    end
+
+    local startT = os.clock()
+    local completed = true
+    while tw.PlaybackState == Enum.PlaybackState.Playing do
+        if not State.scriptAlive or not hrp.Parent or (allowCheckFn and not allowCheckFn()) then
+            cancelActiveCandyTween()
+            completed = false
+            break
+        end
+        if os.clock() - startT > (duration + 0.5) then
+            cancelActiveCandyTween()
+            break
+        end
+        task.wait(0.05)
+    end
+
+    if activeCandyTween == tw then activeCandyTween = nil end
+    if hrp.Parent then
         pcall(function()
-            firetouchinterest(hrp, part, 0)
-            task.wait()
-            firetouchinterest(hrp, part, 1)
+            hrp.Anchored = wasAnchored
+            hrp.AssemblyLinearVelocity = Vector3.zero
         end)
     end
+    return completed
 end
 
-function Actions.collectCandyCanesOnce()
+local function walkCharacterToPosition(hrp, hum, targetPos, allowCheckFn)
+    if not hrp or not hrp.Parent or not hum or not hum.Parent or not targetPos then return false end
+    local walkSpeed = math.max(8, tonumber(hum.WalkSpeed) or 16)
+    local maxWait = math.clamp(((hrp.Position - targetPos).Magnitude / walkSpeed) + 2.5, 2.5, 15)
+    local startT = os.clock()
+    local lastMoveCall = 0
+
+    while State.scriptAlive and hrp.Parent and hum.Parent do
+        if allowCheckFn and not allowCheckFn() then
+            pcall(function() hum:MoveTo(hrp.Position) end)
+            return false
+        end
+        local horizDist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
+        local fullDist = (hrp.Position - targetPos).Magnitude
+        if horizDist <= 3.5 or fullDist <= 4.5 then
+            return true
+        end
+        if os.clock() - startT >= maxWait then
+            return false
+        end
+        if os.clock() - lastMoveCall >= 0.4 then
+            lastMoveCall = os.clock()
+            pcall(function() hum:MoveTo(targetPos) end)
+        end
+        task.wait(0.08)
+    end
+    return false
+end
+
+local function collectCandyCanesOnce(notifyResult)
     if not State.scriptAlive or State.isCollectingCandyCanes then return 0 end
+    local folder = workspace:FindFirstChild("CandyCaneChaseVisuals")
+    if not folder then
+        if notifyResult then
+            notifyUser({
+                Title = "ASH₃ - Candy Cane",
+                Content = "مجلد CandyCaneChaseVisuals غير موجود حالياً",
+                Icon = "alert-circle",
+                Duration = 2,
+            })
+        end
+        return 0
+    end
+
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hrp or not hum then return 0 end
+    if not hrp then return 0 end
 
-    local candies = Actions.findCandyCanes()
-    if #candies == 0 then return 0 end
+    local targets = {}
+    local now = os.clock()
+    for _, child in ipairs(folder:GetChildren()) do
+        if child.Name == "FloatingCollectable" and (child:IsA("Model") or child:IsA("BasePart")) then
+            local lastT = lastCandyVisit[child]
+            if notifyResult or not lastT or (now - lastT) >= 1.5 then
+                table.insert(targets, child)
+            end
+        end
+    end
+
+    if #targets == 0 then
+        if notifyResult then
+            notifyUser({
+                Title = "ASH₃ - Candy Cane",
+                Content = "لا يوجد FloatingCollectable متاح حالياً",
+                Icon = "search",
+                Duration = 2,
+            })
+        end
+        return 0
+    end
+
+    local visited = {}
+    local function pickNearestCandy()
+        if not hrp or not hrp.Parent then return nil, nil end
+        local currentPos = hrp.Position
+        local sourceList = notifyResult and targets or folder:GetChildren()
+        local nowTime = os.clock()
+        local bestItem, bestCf, bestDist = nil, nil, math.huge
+
+        for _, candidate in ipairs(sourceList) do
+            if candidate.Parent and not visited[candidate]
+                and candidate.Name == "FloatingCollectable"
+                and (candidate:IsA("Model") or candidate:IsA("BasePart"))
+            then
+                local lastT = lastCandyVisit[candidate]
+                if notifyResult or not lastT or (nowTime - lastT) >= 1.5 then
+                    local cf = getCandyTargetCFrame(candidate)
+                    if cf then
+                        local dist = (cf.Position - currentPos).Magnitude
+                        if dist < bestDist then
+                            bestDist = dist
+                            bestItem = candidate
+                            bestCf = cf
+                        end
+                    end
+                end
+            end
+        end
+
+        return bestItem, bestCf
+    end
 
     State.isCollectingCandyCanes = true
     local origCFrame = hrp.CFrame
-    local collected = 0
+    local movedByMode = nil
+    local processedCount = 0
 
-    local ok = pcall(function()
-        for _, target in ipairs(candies) do
-            if not State.scriptAlive then break end
-            if target and target.Parent then
-                local part = target:IsA("BasePart") and target or target:FindFirstChildWhichIsA("BasePart", true)
-                local targetCf = part and part.CFrame or (target:IsA("Model") and target:GetPivot() or nil)
-                if targetCf then
-                    local mode = State.candyCaneCollectMode
-                    local destCf = targetCf + Vector3.new(0, 2.5, 0)
+    local ok, err = pcall(function()
+        while State.scriptAlive do
+            if not notifyResult and not State.autoCandyCaneEnabled then break end
+            if not folder.Parent then break end
 
-                    if mode == CANDY_MODE_HYBRID then
-                        local prompt = target:FindFirstChildWhichIsA("ProximityPrompt", true)
-                        if prompt and type(fireproximityprompt) == "function" then
-                            pcall(function() fireproximityprompt(prompt) end)
-                        end
-                        if part and type(firetouchinterest) == "function" then
-                            Actions.triggerCollectable(target, hrp)
-                        end
-                        if target.Parent then
-                            hrp.CFrame = destCf
-                            task.wait(0.06)
-                            Actions.triggerCollectable(target, hrp)
-                        end
-                    elseif mode == CANDY_MODE_TELEPORT then
-                        hrp.CFrame = destCf
-                        task.wait(0.06)
-                        Actions.triggerCollectable(target, hrp)
-                    elseif mode == CANDY_MODE_TWEEN then
-                        local dist = (hrp.Position - destCf.Position).Magnitude
-                        local dur = math.max(0.05, dist / math.max(10, State.candyCaneTweenSpeed))
-                        local tw = TweenService:Create(hrp, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = destCf })
-                        tw:Play()
-                        tw.Completed:Wait()
-                        Actions.triggerCollectable(target, hrp)
-                    elseif mode == CANDY_MODE_WALK then
-                        hum:MoveTo(targetCf.Position)
-                        local startT = os.clock()
-                        while State.scriptAlive and target.Parent and (os.clock() - startT < 2.5) do
-                            if (hrp.Position - targetCf.Position).Magnitude <= 6 then break end
-                            task.wait(0.1)
-                        end
-                        Actions.triggerCollectable(target, hrp)
-                    end
-                    collected = collected + 1
-                    task.wait(math.max(0.05, tonumber(State.candyCaneDelay) or 0.25))
+            local item, targetCf = pickNearestCandy()
+            if not item or not targetCf then break end
+
+            visited[item] = true
+            lastCandyVisit[item] = os.clock()
+
+            if State.candyCaneCollectMode == CANDY_MODE_TWEEN then
+                movedByMode = CANDY_MODE_TWEEN
+                local reached = tweenCharacterToCFrame(hrp, targetCf, function()
+                    return (notifyResult or State.autoCandyCaneEnabled) and item.Parent ~= nil
+                end)
+                if not State.scriptAlive or (not notifyResult and not State.autoCandyCaneEnabled) then break end
+                if reached and item.Parent then
+                    interactWithCandyItem(hrp, item)
                 end
+                if item.Parent then
+                    task.wait(math.max(0.05, State.candyCaneDelay))
+                end
+            elseif State.candyCaneCollectMode == CANDY_MODE_WALK then
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not hum then break end
+                movedByMode = CANDY_MODE_WALK
+                walkCharacterToPosition(hrp, hum, targetCf.Position, function()
+                    return (notifyResult or State.autoCandyCaneEnabled) and item.Parent ~= nil
+                end)
+                if not State.scriptAlive or (not notifyResult and not State.autoCandyCaneEnabled) then break end
+                if item.Parent then
+                    interactWithCandyItem(hrp, item)
+                    task.wait(math.max(0.05, State.candyCaneDelay))
+                end
+            else
+                local interacted = false
+                if State.candyCaneCollectMode == CANDY_MODE_HYBRID then
+                    interacted = interactWithCandyItem(hrp, item)
+                end
+
+                if not interacted and hrp and hrp.Parent then
+                    movedByMode = CANDY_MODE_TELEPORT
+                    pcall(function()
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        hrp.CFrame = targetCf
+                    end)
+                    task.wait(math.max(0.08, State.candyCaneDelay))
+                elseif interacted then
+                    task.wait(0.05)
+                end
+            end
+
+            processedCount = processedCount + 1
+        end
+
+        if movedByMode and State.candyCaneReturnAfter and hrp and hrp.Parent and (notifyResult or State.autoCandyCaneEnabled) then
+            if movedByMode == CANDY_MODE_TWEEN then
+                tweenCharacterToCFrame(hrp, origCFrame, function()
+                    return notifyResult or State.autoCandyCaneEnabled
+                end)
+            elseif movedByMode == CANDY_MODE_WALK then
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    walkCharacterToPosition(hrp, hum, origCFrame.Position, function()
+                        return notifyResult or State.autoCandyCaneEnabled
+                    end)
+                end
+            else
+                pcall(function()
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = origCFrame
+                end)
             end
         end
     end)
 
-    if State.candyCaneReturnAfter and origCFrame and hrp and hrp.Parent then
-        pcall(function() hrp.CFrame = origCFrame end)
-    end
+    cancelActiveCandyTween()
     State.isCollectingCandyCanes = false
-    return ok and collected or 0
+    if not ok then
+        warn("[ASH3] CandyCaneChase error:", tostring(err))
+    end
+
+    if notifyResult then
+        notifyUser({
+            Title = "ASH₃ - Candy Cane",
+            Content = processedCount > 0
+                and ("تم المرور على (" .. tostring(processedCount) .. ") عنصر Candy Cane!")
+                or "تعذّر التفاعل مع العناصر الحالية",
+            Icon = "sparkles",
+            Duration = 2,
+        })
+    end
+    return processedCount
 end
 
-function Actions.submitChristmasPlantsOnce()
-    if not State.scriptAlive or os.clock() < State.pauseSubmitUntil then return false end
-    return fireGameRemote("ChristmasGiftV2_SubmitAll")
-end
-
--- [11] بناء واجهة WindUI بأقسام مطوية (+)
-do
-    local function bindBuyWebhookWatcher(bp)
-        if not bp then return end
-        trackConnection(bp.ChildAdded:Connect(function(child)
-            if not State.scriptAlive or not State.discordWebhookEnabled or not State.webhookNotifyBuy then return end
-            if not (State.autoBuyShopSeedEnabled or State.autoBuyGearEnabled or State.autoBuyEggEnabled or State.autoBuyEnabled or State.autoBuyJingleEnabled) then
-                return
-            end
-            if child:IsA("Tool") then
-                local ln = string.lower(child.Name or "")
-                if string.find(ln, "seed", 1, true) or string.find(ln, "egg", 1, true)
-                    or string.find(ln, "sprinkler", 1, true) or string.find(ln, "crate", 1, true)
-                    or string.find(ln, "firework", 1, true) or string.find(ln, "trowel", 1, true)
-                    or string.find(ln, "wrench", 1, true) or string.find(ln, "watering", 1, true)
-                then
-                    sendDiscordWebhook(
-                        "🛒 عنصر جديد في الحقيبة!",
-                        "تم شراء / استلام: **" .. child.Name .. "**",
-                        5763719,
-                        "buy_" .. ln,
-                        6
-                    )
-                end
-            end
-        end))
-    end
-
-    task.spawn(function()
-        local bp = LocalPlayer:WaitForChild("Backpack", 15)
-        if not State.scriptAlive or not bp then return end
-        bindBuyWebhookWatcher(bp)
-        trackConnection(LocalPlayer.ChildAdded:Connect(function(child)
-            if State.scriptAlive and child:IsA("Backpack") then bindBuyWebhookWatcher(child) end
-        end))
-    end)
-
-    UI.Window = WindUI:CreateWindow({
-        Title = "ASH₃",
-        Icon = State.currentLogo,
-        Author = "Grow a Garden",
-        Folder = AUTOSAVE_FOLDER,
-        Size = UDim2.fromOffset(560, 400),
-        Transparent = true,
-        Theme = State.currentTheme,
-        SideBarWidth = 175,
-        HideSearchBar = false,
-        ScrollBarEnabled = true,
-    })
-
-    -- التبويب 1: الحدث | Event
-    local EventTab = UI.Window:Tab({ Title = "الحدث | Event", Icon = "gift" })
-
-    local evShops = createCollapsibleGroup(EventTab, "المتاجر (Shops)", false)
-    evShops:Section({ Title = "متجر بذور الكريسميس (Christmas Seeds)" })
-    evShops:Toggle({
-        Title = "شراء تلقائي لبذور الكريسميس",
-        Value = State.autoBuyEnabled,
-        Callback = function(v) State.autoBuyEnabled = v scheduleAutoSave() end,
-    })
-    evShops:Toggle({
-        Title = "شراء الكل (Buy All Seeds)",
-        Value = State.buyAllSeeds,
-        Callback = function(v) State.buyAllSeeds = v scheduleAutoSave() end,
-    })
-    createSelectAllDropdown(evShops, {
-        Title = "اختيار بذور الكريسميس",
-        Desc = "حدد البذور المطلوب شراؤها تلقائياً",
-        BaseItems = Lists.ChristmasSeeds,
-        InitialValue = State.selectedSeeds,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedSeeds = list end,
-    })
-    evShops:Section({ Title = "متجر Jingle Bells" })
-    evShops:Toggle({
-        Title = "شراء تلقائي من Jingle Bells",
-        Value = State.autoBuyJingleEnabled,
-        Callback = function(v) State.autoBuyJingleEnabled = v scheduleAutoSave() end,
-    })
-    evShops:Toggle({
-        Title = "شراء الكل (Buy All Jingle)",
-        Value = State.buyAllJingle,
-        Callback = function(v) State.buyAllJingle = v scheduleAutoSave() end,
-    })
-    createSelectAllDropdown(evShops, {
-        Title = "اختيار أغراض Jingle Bells",
-        Desc = "حدد الأغراض المطلوبة من المتجر",
-        BaseItems = Lists.JingleBellsItems,
-        InitialValue = State.selectedJingleItems,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedJingleItems = list end,
-    })
-
-    -- قسم التسليم: التسليمان منفصلان تحت بعض (ليس مدموجين)
-    local evSubmit = createCollapsibleGroup(EventTab, "التسليم (Submit)", false)
-    evSubmit:Section({ Title = "تسليم Mrs. Claus" })
-    UI.mrsClausStatusParagraph = evSubmit:Paragraph({
-        Title = "الطلب الحالي لـ Mrs. Claus",
-        Desc = "بانتظار قراءة طلب Mrs. Claus...",
-    })
-    evSubmit:Toggle({
-        Title = "تسليم تلقائي لـ Mrs. Claus",
-        Value = State.autoMrsClausSubmitEnabled,
-        Callback = function(v) State.autoMrsClausSubmitEnabled = v scheduleAutoSave() end,
-    })
-    evSubmit:Toggle({
-        Title = "قطف فاكهة الطلب والتنقل بين الحدائق تلقائياً",
-        Value = State.autoHarvestMrsClausFruit,
-        Callback = function(v) State.autoHarvestMrsClausFruit = v scheduleAutoSave() end,
-    })
-    evSubmit:Button({
-        Title = "قراءة الطلب وتسليم Mrs. Claus الآن",
-        Callback = function()
-            task.spawn(function() processMrsClausDelivery(true, true, true) end)
-        end,
-    })
-
-    evSubmit:Section({ Title = "تسليم CHRISTMAS PLANTS" })
-    evSubmit:Toggle({
-        Title = "تسليم تلقائي (ChristmasGiftV2_SubmitAll)",
-        Value = State.autoSubmitEnabled,
-        Callback = function(v) State.autoSubmitEnabled = v scheduleAutoSave() end,
-    })
-    evSubmit:Button({
-        Title = "تسليم CHRISTMAS PLANTS الآن",
-        Callback = function()
-            Actions.submitChristmasPlantsOnce()
-            notifyUser({ Title = "ASH₃ - التسليم", Content = "تم إرسال أمر تسليم CHRISTMAS PLANTS!", Icon = "gift", Duration = 2 })
-        end,
-    })
-
-    local evHarvest = createCollapsibleGroup(EventTab, "القطف (Harvest)", false)
-    evHarvest:Dropdown({
-        Title = "سرعة قطف فواكه الكريسميس",
-        Values = { HARVEST_SPEED_MEDIUM, HARVEST_SPEED_FAST, HARVEST_SPEED_VERY_FAST },
-        Value = State.christmasHarvestSpeed,
-        Multi = false,
-        Callback = function(choice)
-            local v = normalizeSingleChoice(choice)
-            if v and HARVEST_SPEED_PRESETS[v] then
-                State.christmasHarvestSpeed = v
-                scheduleAutoSave()
-                updateAutomaticStatusCard()
-            end
-        end,
-    })
-    evHarvest:Toggle({
-        Title = "قطف فواكه الكريسميس تلقائياً",
-        Value = State.autoTakeChristmasEnabled,
-        Callback = function(v)
-            State.autoTakeChristmasEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    evHarvest:Button({
-        Title = "قطف فواكه الكريسميس الآن",
-        Callback = function()
-            task.spawn(function()
-                local c = Actions.harvestChristmasOnce()
-                notifyUser({ Title = "ASH₃ - الكريسميس", Content = "تم قطف (" .. tostring(c) .. ") فاكهة!", Icon = "snowflake", Duration = 2 })
-            end)
-        end,
-    })
-
-    local evCandy = createCollapsibleGroup(EventTab, "Candy Cane Chase", false)
-    evCandy:Dropdown({
-        Title = "طريقة التجميع",
-        Values = { CANDY_MODE_HYBRID, CANDY_MODE_TELEPORT, CANDY_MODE_TWEEN, CANDY_MODE_WALK },
-        Value = State.candyCaneCollectMode,
-        Multi = false,
-        Callback = function(choice)
-            local v = normalizeSingleChoice(choice)
-            if v then State.candyCaneCollectMode = v scheduleAutoSave() end
-        end,
-    })
-    evCandy:Slider({
-        Title = "التأخير بين كل حبة (ثانية)",
-        Step = 0.05,
-        Value = { Min = 0.05, Max = 2.0, Default = State.candyCaneDelay },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then State.candyCaneDelay = math.clamp(n, 0.05, 2.0) scheduleAutoSave() end
-        end,
-    })
-    evCandy:Slider({
-        Title = "سرعة التوين (Tween Speed)",
-        Step = 5,
-        Value = { Min = 10, Max = 300, Default = State.candyCaneTweenSpeed },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then State.candyCaneTweenSpeed = math.clamp(n, 10, 300) scheduleAutoSave() end
-        end,
-    })
-    evCandy:Toggle({
-        Title = "الرجوع لمكانك بعد التجميع",
-        Value = State.candyCaneReturnAfter,
-        Callback = function(v) State.candyCaneReturnAfter = v scheduleAutoSave() end,
-    })
-    evCandy:Toggle({
-        Title = "تجميع Candy Cane تلقائياً",
-        Value = State.autoCandyCaneEnabled,
-        Callback = function(v)
-            State.autoCandyCaneEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    evCandy:Button({
-        Title = "تجميع Candy Cane الآن",
-        Callback = function()
-            task.spawn(function()
-                local c = Actions.collectCandyCanesOnce()
-                notifyUser({ Title = "ASH₃ - Candy Cane", Content = "تم تجميع (" .. tostring(c) .. ") عنصر!", Icon = "candy", Duration = 2 })
-            end)
-        end,
-    })
-
-    local evGardens = createCollapsibleGroup(EventTab, "التنقل بين الحدائق (Gardens)", false)
-    evGardens:Button({
-        Title = "الحديقة العادية (Normal Garden)",
-        Callback = function()
-            switchToNormalGarden()
-            notifyUser({ Title = "ASH₃ - الحدائق", Content = "تم التحويل للحديقة العادية", Icon = "home", Duration = 2 })
-        end,
-    })
-    evGardens:Button({
-        Title = "حديقة الكريسميس (Christmas Garden)",
-        Callback = function()
-            switchToChristmasGarden()
-            notifyUser({ Title = "ASH₃ - الحدائق", Content = "تم التحويل لحديقة الكريسميس", Icon = "trees", Duration = 2 })
-        end,
-    })
-
-    -- التبويب 2: تلقائي | Automatic
-    local AutoTab = UI.Window:Tab({ Title = "تلقائي | Automatic", Icon = "zap" })
-    UI.automaticStatusParagraph = AutoTab:Paragraph({
-        Title = "حالة المزرعة والحقيبة",
-        Desc = "جاري التحميل...",
-    })
-
-    local autoHarvestGrp = createCollapsibleGroup(AutoTab, "القطف (Harvest)", false)
-    autoHarvestGrp:Dropdown({
-        Title = "سرعة القطف",
-        Values = { HARVEST_SPEED_MEDIUM, HARVEST_SPEED_FAST, HARVEST_SPEED_VERY_FAST },
-        Value = State.harvestSpeed,
-        Multi = false,
-        Callback = function(choice)
-            local v = normalizeSingleChoice(choice)
-            if v and HARVEST_SPEED_PRESETS[v] then
-                State.harvestSpeed = v
-                scheduleAutoSave()
-                updateAutomaticStatusCard()
-            end
-        end,
-    })
-    autoHarvestGrp:Toggle({
-        Title = "قطف كل الفواكه تلقائياً",
-        Value = State.autoHarvestAllEnabled,
-        Callback = function(v)
-            State.autoHarvestAllEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    autoHarvestGrp:Toggle({
-        Title = "قطف الفواكه المحددة / التطويرات فقط",
-        Value = State.autoTakeSpecificEnabled,
-        Callback = function(v)
-            State.autoTakeSpecificEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    createSelectAllDropdown(autoHarvestGrp, {
-        Title = "اختيار الفواكه للقطف",
-        Desc = "يمكنك اختيار أكثر من فاكهة أو الكل",
-        BaseItems = Lists.AllFruits,
-        InitialValue = State.selectedSpecificFruits,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedSpecificFruits = list end,
-    })
-    autoHarvestGrp:Input({
-        Title = "أسماء فواكه مخصصة (مفصولة بفاصلة)",
-        Value = State.customFruitName,
-        Placeholder = "مثال: Mango, Candy Blossom",
-        Callback = function(v) State.customFruitName = v or "" scheduleAutoSave() end,
-    })
-    createSelectAllDropdown(autoHarvestGrp, {
-        Title = "تصفية التطويرات (Mutations)",
-        Desc = "اختر التطويرات المطلوب قطفها (فارغ = أي تطويرة)",
-        BaseItems = Lists.AllMutations,
-        InitialValue = State.selectedTakeMutations,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedTakeMutations = list end,
-    })
-    autoHarvestGrp:Slider({
-        Title = "الحد الأدنى للوزن (kg)",
-        Step = 1,
-        Value = { Min = 0, Max = 200, Default = State.harvestMinWeight },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then State.harvestMinWeight = math.clamp(n, 0, 200) scheduleAutoSave() end
-        end,
-    })
-
-    local autoFavGrp = createCollapsibleGroup(AutoTab, "التفضيل (Favorite)", false)
-    autoFavGrp:Toggle({
-        Title = "تفضيل الفواكه النادرة تلقائياً",
-        Value = State.autoFavoriteEnabled,
-        Callback = function(v)
-            State.autoFavoriteEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    autoFavGrp:Toggle({
-        Title = "تفضيل أي فاكهة مطوّرة (Mutated)",
-        Value = State.autoFavoriteMutated,
-        Callback = function(v) State.autoFavoriteMutated = v scheduleAutoSave() end,
-    })
-    autoFavGrp:Slider({
-        Title = "تفضيل حسب الحد الأدنى للوزن (kg)",
-        Step = 1,
-        Value = { Min = 0, Max = 200, Default = State.autoFavoriteMinWeight },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then State.autoFavoriteMinWeight = math.clamp(n, 0, 200) scheduleAutoSave() end
-        end,
-    })
-    createSelectAllDropdown(autoFavGrp, {
-        Title = "فواكه محددة للتفضيل",
-        Desc = "تُقفل تلقائياً لحمايتها من البيع",
-        BaseItems = Lists.AllFruits,
-        InitialValue = State.selectedFavoriteFruits,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedFavoriteFruits = list end,
-    })
-    autoFavGrp:Button({
-        Title = "تفضيل الحقيبة الآن",
-        Callback = function() autoFavoriteMatchingToolsOnce(true) end,
-    })
-
-    local autoSellGrp = createCollapsibleGroup(AutoTab, "البيع (Sell)", false)
-    autoSellGrp:Toggle({
-        Title = "بيع تلقائي عند امتلاء الحقيبة",
-        Value = State.autoSellOnFullEnabled,
-        Callback = function(v)
-            State.autoSellOnFullEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    autoSellGrp:Toggle({
-        Title = "بيع تلقائي كل مدة محددة",
-        Value = State.autoSellIntervalEnabled,
-        Callback = function(v)
-            State.autoSellIntervalEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    autoSellGrp:Slider({
-        Title = "مدة البيع التلقائي (ثانية)",
-        Step = 5,
-        Value = { Min = 5, Max = 120, Default = State.autoSellIntervalSecs },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then State.autoSellIntervalSecs = math.clamp(n, 5, 120) scheduleAutoSave() end
-        end,
-    })
-    autoSellGrp:Button({
-        Title = "بيع الفواكه الآن",
-        Callback = function() task.spawn(sellInventoryFruits) end,
-    })
-
-    local autoPlantGrp = createCollapsibleGroup(AutoTab, "الزراعة (Plant)", false)
-    autoPlantGrp:Toggle({
-        Title = "زراعة تلقائية",
-        Value = State.autoPlantEnabled,
-        Callback = function(v)
-            State.autoPlantEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    createSelectAllDropdown(autoPlantGrp, {
-        Title = "اختيار البذور للزراعة",
-        Desc = "حدد أنواع البذور التي تملكها بالحقيبة",
-        BaseItems = Lists.AllFruits,
-        InitialValue = State.selectedPlantFruits,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedPlantFruits = list end,
-    })
-    autoPlantGrp:Input({
-        Title = "اسم بذرة مخصصة",
-        Value = State.customPlantFruitName,
-        Placeholder = "مثال: Carrot, Sugar Apple",
-        Callback = function(v) State.customPlantFruitName = v or "" scheduleAutoSave() end,
-    })
-    autoPlantGrp:Dropdown({
-        Title = "مكان الزراعة",
-        Values = { PLANT_MODE_UNDER_PLAYER, PLANT_MODE_RANDOM },
-        Value = State.autoPlantMode,
-        Multi = false,
-        Callback = function(choice)
-            local v = normalizeSingleChoice(choice)
-            if v then State.autoPlantMode = v scheduleAutoSave() end
-        end,
-    })
-    autoPlantGrp:Dropdown({
-        Title = "سرعة الزراعة",
-        Values = { PLANT_SPEED_SLOW, PLANT_SPEED_MEDIUM, PLANT_SPEED_FAST, PLANT_SPEED_VERY_FAST },
-        Value = State.autoPlantSpeed,
-        Multi = false,
-        Callback = function(choice)
-            local v = normalizeSingleChoice(choice)
-            if v and PLANT_SPEED_PRESETS[v] then State.autoPlantSpeed = v scheduleAutoSave() end
-        end,
-    })
-
-    local autoShovelGrp = createCollapsibleGroup(AutoTab, "الجرافة (Shovel)", false)
-    autoShovelGrp:Toggle({
-        Title = "تفعيل الجرافة التلقائية",
-        Value = State.autoShovelEnabled,
-        Callback = function(v)
-            State.autoShovelEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    createSelectAllDropdown(autoShovelGrp, {
-        Title = "اختيار الفواكه للحذف",
-        Desc = "حدد الفواكه المستهدفة بالجرافة",
-        BaseItems = Lists.AllFruits,
-        InitialValue = State.selectedShovelFruits,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedShovelFruits = list end,
-    })
-    autoShovelGrp:Input({
-        Title = "اسم فاكهة مخصصة للحذف",
-        Value = State.customShovelFruitName,
-        Placeholder = "مثال: Tomato",
-        Callback = function(v) State.customShovelFruitName = v or "" scheduleAutoSave() end,
-    })
-    createSelectAllDropdown(autoShovelGrp, {
-        Title = "التطويرات المشمولة بالشرط",
-        Desc = "اختر التطويرات الخاصة بشرط الحذف",
-        BaseItems = Lists.AllMutations,
-        InitialValue = State.selectedShovelMutations,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedShovelMutations = list end,
-    })
-    autoShovelGrp:Dropdown({
-        Title = "شرط الجرافة",
-        Values = { SHOVEL_COND_HAS, SHOVEL_COND_WITHOUT },
-        Value = State.autoShovelCondition,
-        Multi = false,
-        Callback = function(choice)
-            local v = normalizeSingleChoice(choice)
-            if v then State.autoShovelCondition = v scheduleAutoSave() end
-        end,
-    })
-    autoShovelGrp:Slider({
-        Title = "الحد الأقصى للوزن (0 = بدون حد)",
-        Step = 1,
-        Value = { Min = 0, Max = 200, Default = State.shovelMaxWeight },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then State.shovelMaxWeight = math.clamp(n, 0, 200) scheduleAutoSave() end
-        end,
-    })
-
-    local autoHatchGrp = createCollapsibleGroup(AutoTab, "التفقيس (Hatch)", false)
-    autoHatchGrp:Toggle({
-        Title = "تفقيس البيض الجاهز تلقائياً",
-        Value = State.autoHatchEggsEnabled,
-        Callback = function(v)
-            State.autoHatchEggsEnabled = v
-            scheduleAutoSave()
-            updateAutomaticStatusCard()
-        end,
-    })
-    autoHatchGrp:Button({
-        Title = "تفقيس البيض الجاهز الآن",
-        Callback = function() task.spawn(function() hatchReadyEggsOnce(true) end) end,
-    })
-
-    -- التبويب 3: المتاجر | Shops
-    local ShopsTab = UI.Window:Tab({ Title = "المتاجر | Shops", Icon = "shopping-bag" })
-
-    local seedShopGrp = createCollapsibleGroup(ShopsTab, "متجر البذور (Seed Shop)", false)
-    seedShopGrp:Toggle({
-        Title = "شراء البذور تلقائياً",
-        Value = State.autoBuyShopSeedEnabled,
-        Callback = function(v) State.autoBuyShopSeedEnabled = v scheduleAutoSave() end,
-    })
-    seedShopGrp:Toggle({
-        Title = "شراء كل البذور (Buy All)",
-        Value = State.buyAllShopSeeds,
-        Callback = function(v) State.buyAllShopSeeds = v scheduleAutoSave() end,
-    })
-    createSelectAllDropdown(seedShopGrp, {
-        Title = "اختيار بذور المتجر",
-        Desc = "البذور العادية والموسمية",
-        BaseItems = Lists.ShopSeeds,
-        InitialValue = State.selectedShopSeeds,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedShopSeeds = list end,
-    })
-
-    local gearShopGrp = createCollapsibleGroup(ShopsTab, "متجر الأدوات (Gear Shop)", false)
-    gearShopGrp:Toggle({
-        Title = "شراء الأدوات تلقائياً",
-        Value = State.autoBuyGearEnabled,
-        Callback = function(v) State.autoBuyGearEnabled = v scheduleAutoSave() end,
-    })
-    gearShopGrp:Toggle({
-        Title = "شراء كل الأدوات (Buy All)",
-        Value = State.buyAllGear,
-        Callback = function(v) State.buyAllGear = v scheduleAutoSave() end,
-    })
-    createSelectAllDropdown(gearShopGrp, {
-        Title = "اختيار الأدوات",
-        Desc = "المرشات وأدوات المزرعة",
-        BaseItems = Lists.GearItems,
-        InitialValue = State.selectedGears,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedGears = list end,
-    })
-
-    local eggShopGrp = createCollapsibleGroup(ShopsTab, "متجر البيض (Egg Shop)", false)
-    eggShopGrp:Toggle({
-        Title = "شراء البيض تلقائياً",
-        Value = State.autoBuyEggEnabled,
-        Callback = function(v) State.autoBuyEggEnabled = v scheduleAutoSave() end,
-    })
-    eggShopGrp:Toggle({
-        Title = "شراء كل البيض (Buy All)",
-        Value = State.buyAllEggs,
-        Callback = function(v) State.buyAllEggs = v scheduleAutoSave() end,
-    })
-    createSelectAllDropdown(eggShopGrp, {
-        Title = "اختيار البيض",
-        Desc = "حدد أنواع البيض المطلوب شراؤها",
-        BaseItems = Lists.PetEggs,
-        InitialValue = State.selectedEggs,
-        SearchBarEnabled = true,
-        OnChanged = function(list) State.selectedEggs = list end,
-    })
-
-    -- التبويب 4: الكاشف | ESP
-    local EspTab = UI.Window:Tab({ Title = "الكاشف | ESP", Icon = "eye" })
-
-    local fruitEspGrp = createCollapsibleGroup(EspTab, "كاشف الفواكه (Fruit ESP)", false)
-    fruitEspGrp:Toggle({
-        Title = "تفعيل كاشف الفواكه",
-        Value = State.fruitEspEnabled,
-        Callback = function(v)
-            State.fruitEspEnabled = v
-            if not v then clearAllFruitEsp() end
-            scheduleAutoSave()
-        end,
-    })
-    fruitEspGrp:Toggle({
-        Title = "إظهار الفواكه المطوّرة فقط (Mutated)",
-        Value = State.fruitEspMutatedOnly,
-        Callback = function(v) State.fruitEspMutatedOnly = v scheduleAutoSave() end,
-    })
-    fruitEspGrp:Toggle({
-        Title = "إظهار مزارع اللاعبين الآخرين أيضاً",
-        Value = State.fruitEspAllFarms,
-        Callback = function(v) State.fruitEspAllFarms = v scheduleAutoSave() end,
-    })
-    fruitEspGrp:Slider({
-        Title = "أقصى مسافة عرض (Studs)",
-        Step = 25,
-        Value = { Min = 50, Max = 1000, Default = State.fruitEspMaxDist },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then State.fruitEspMaxDist = math.clamp(n, 50, 1000) scheduleAutoSave() end
-        end,
-    })
-
-    local eggEspGrp = createCollapsibleGroup(EspTab, "كاشف البيض (Egg ESP)", false)
-    eggEspGrp:Toggle({
-        Title = "تفعيل كاشف البيض والوقت",
-        Value = State.eggEspEnabled,
-        Callback = function(v)
-            State.eggEspEnabled = v
-            if not v then clearAllEggEsp() end
-            scheduleAutoSave()
-        end,
-    })
-    eggEspGrp:Toggle({
-        Title = "إظهار بيض جميع المزارع",
-        Value = State.eggEspAllFarms,
-        Callback = function(v) State.eggEspAllFarms = v scheduleAutoSave() end,
-    })
-
-    -- التبويب 5: اللاعب والأداء | Misc
-    local MiscTab = UI.Window:Tab({ Title = "اللاعب والأداء | Misc", Icon = "sliders" })
-
-    local tpGrp = createCollapsibleGroup(MiscTab, "التنقل (Teleport)", false)
-    tpGrp:Button({
-        Title = "الانتقال إلى مزرعتي",
-        Callback = function() teleportToMyFarm() end,
-    })
-    tpGrp:Button({
-        Title = "متجر البذور (Seed Shop)",
-        Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "seed_shop", "seedshop", "sam", "seed" }, CFrame.new(86, 4, -27))) end,
-    })
-    tpGrp:Button({
-        Title = "نقطة البيع (Sell Stand)",
-        Callback = function() teleportPlayerToCFrame(findSellStandCFrame()) end,
-    })
-    tpGrp:Button({
-        Title = "متجر الأدوات (Gear Shop)",
-        Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "gear_shop", "gearshop", "eloise", "gear" }, CFrame.new(-284, 4, -14))) end,
-    })
-    tpGrp:Button({
-        Title = "متجر البيض (Egg Shop)",
-        Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "pet_shop", "egg_shop", "eggshop", "raphael" }, CFrame.new(-284, 4, 3))) end,
-    })
-    tpGrp:Button({
-        Title = "منطقة Mrs. Claus / الحدث",
-        Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "naughtyornicemodel", "mrsclaus", "claus" }, CFrame.new(0, 5, 0))) end,
-    })
-
-    local playerGrp = createCollapsibleGroup(MiscTab, "حركة اللاعب (Player)", false)
-    playerGrp:Slider({
-        Title = "سرعة المشي (WalkSpeed)",
-        Step = 1,
-        Value = { Min = 16, Max = 250, Default = State.walkSpeedValue },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then
-                State.walkSpeedValue = math.clamp(n, 16, 250)
-                if LocalPlayer.Character then applySavedCharacterStats(LocalPlayer.Character) end
-                scheduleAutoSave()
-            end
-        end,
-    })
-    playerGrp:Slider({
-        Title = "قوة القفز (JumpPower)",
-        Step = 2,
-        Value = { Min = 50, Max = 300, Default = State.jumpPowerValue },
-        Callback = function(val)
-            local n = tonumber(val)
-            if n then
-                State.jumpPowerValue = math.clamp(n, 50, 300)
-                if LocalPlayer.Character then applySavedCharacterStats(LocalPlayer.Character) end
-                scheduleAutoSave()
-            end
-        end,
-    })
-    playerGrp:Toggle({
-        Title = "قفز لا نهائي (Infinite Jump)",
-        Value = State.infJumpEnabled,
-        Callback = function(v) State.infJumpEnabled = v scheduleAutoSave() end,
-    })
-    playerGrp:Toggle({
-        Title = "اختراق الجدران (Noclip)",
-        Value = State.noclipEnabled,
-        Callback = function(v) State.noclipEnabled = v scheduleAutoSave() end,
-    })
-    playerGrp:Toggle({
-        Title = "مضاد الطرد عند الخمول (Anti-AFK)",
-        Value = State.antiAfkEnabled,
-        Callback = function(v) State.antiAfkEnabled = v scheduleAutoSave() end,
-    })
-
-    local perfGrp = createCollapsibleGroup(MiscTab, "الأداء (Performance)", false)
-    perfGrp:Toggle({
-        Title = "رفع الفريمات (FPS Boost)",
-        Value = State.fpsBoostEnabled,
-        Callback = function(v)
-            State.fpsBoostEnabled = v
-            applyFpsBoostState(v)
-            scheduleAutoSave()
-        end,
-    })
-    perfGrp:Toggle({
-        Title = "إخفاء مزارع اللاعبين الآخرين",
-        Value = State.hideOtherFarmsEnabled,
-        Callback = function(v)
-            State.hideOtherFarmsEnabled = v
-            applyHideOtherFarmsState(v)
-            scheduleAutoSave()
-        end,
-    })
-
-    local serverGrp = createCollapsibleGroup(MiscTab, "السيرفر (Server)", false)
-    serverGrp:Toggle({
-        Title = "إعادة دخول تلقائية عند الانقطاع (Auto Rejoin)",
-        Value = State.autoRejoinEnabled,
-        Callback = function(v) State.autoRejoinEnabled = v scheduleAutoSave() end,
-    })
-    serverGrp:Button({
-        Title = "إعادة الدخول لنفس السيرفر (Rejoin)",
-        Callback = function() rejoinCurrentServer() end,
-    })
-    serverGrp:Button({
-        Title = "سيرفر جديد عشوائي (Server Hop)",
-        Callback = function() hopToAnotherServer(false) end,
-    })
-    serverGrp:Button({
-        Title = "أقل سيرفر لاعبين (Low Server)",
-        Callback = function() hopToAnotherServer(true) end,
-    })
-
-    local discordGrp = createCollapsibleGroup(MiscTab, "ديسكورد (Discord Webhook)", false)
-    discordGrp:Input({
-        Title = "رابط Webhook",
-        Value = State.discordWebhookUrl,
-        Placeholder = "https://discord.com/api/webhooks/...",
-        Callback = function(v) State.discordWebhookUrl = v or "" scheduleAutoSave() end,
-    })
-    discordGrp:Toggle({
-        Title = "تفعيل إشعارات الديسكورد",
-        Value = State.discordWebhookEnabled,
-        Callback = function(v) State.discordWebhookEnabled = v scheduleAutoSave() end,
-    })
-    discordGrp:Toggle({
-        Title = "إشعار عند شراء/استلام عنصر",
-        Value = State.webhookNotifyBuy,
-        Callback = function(v) State.webhookNotifyBuy = v scheduleAutoSave() end,
-    })
-    discordGrp:Toggle({
-        Title = "إشعار عند قطف فاكهة مطوّرة",
-        Value = State.webhookNotifyMutation,
-        Callback = function(v) State.webhookNotifyMutation = v scheduleAutoSave() end,
-    })
-    discordGrp:Button({
-        Title = "إرسال رسالة تجريبية",
-        Callback = function()
-            local ok = sendDiscordWebhook("اختبار ASH₃ Hub", "تم ربط Webhook بنجاح!", 3447003)
-            notifyUser({
-                Title = "ASH₃ - Discord",
-                Content = ok and "تم إرسال الرسالة التجريبية!" or "تحقق من رابط Webhook أولاً",
-                Icon = ok and "check" or "alert-circle",
-                Duration = 2,
-            })
-        end,
-    })
-
-    -- التبويب 6: الإعدادات | Settings
-    local SettingsTab = UI.Window:Tab({ Title = "الإعدادات | Settings", Icon = "settings" })
-
-    local notifGrp = createCollapsibleGroup(SettingsTab, "التنبيهات (Notifications)", false)
-    notifGrp:Toggle({
-        Title = "تفعيل الإشعارات داخل الواجهة",
-        Value = State.notificationsEnabled,
-        Callback = function(v) State.notificationsEnabled = v scheduleAutoSave() end,
-    })
-
-    local themeGrp = createCollapsibleGroup(SettingsTab, "المظهر والثيم (Theme & Logo)", false)
-    UI.themeDropdown = themeGrp:Dropdown({
-        Title = "الثيم والشعار",
-        Values = { "Christmas", "Fall" },
-        Value = State.currentTheme,
-        Multi = false,
-        Callback = function(choice)
-            local v = normalizeSingleChoice(choice)
-            if v == "Christmas" or v == "Fall" then
-                State.currentTheme = v
-                State.currentLogo = (v == "Fall") and FALL_LOGO or CHRISTMAS_LOGO
-                pcall(function() WindUI:SetTheme(v) end)
-                refreshAllLogos()
-                setupBackgroundWeatherEffect()
-                updateAutomaticStatusCard()
-                scheduleAutoSave()
-            end
-        end,
-    })
-    themeGrp:Toggle({
-        Title = "تفعيل لون تحديد مخصص (Custom Accent)",
-        Value = State.useCustomAccent,
-        Callback = function(v)
-            State.useCustomAccent = v
-            registerThemesWithAccent(v and State.selectedAccentColor or nil)
-            pcall(function() WindUI:SetTheme(State.currentTheme) end)
-            refreshAllLogos()
-            scheduleAutoSave()
-        end,
-    })
-    themeGrp:Colorpicker({
-        Title = "لون التحديد المخصص",
-        Default = State.selectedAccentColor,
-        Callback = function(col)
-            if typeof(col) == "Color3" then
-                State.selectedAccentColor = col
-                if State.useCustomAccent then
-                    registerThemesWithAccent(col)
-                    pcall(function() WindUI:SetTheme(State.currentTheme) end)
-                    refreshAllLogos()
-                end
-                scheduleAutoSave()
-            end
-        end,
-    })
-    themeGrp:Button({
-        Title = "إعادة ضبط مكان الزر العائم",
-        Callback = function()
-            State.savedFloatingPos = nil
-            if UI.floatingToggleButton then
-                UI.floatingToggleButton.Position = UDim2.new(0.03, 0, 0.22, 0)
-            end
-            scheduleAutoSave()
-        end,
-    })
-
-    local saveGrp = createCollapsibleGroup(SettingsTab, "الحفظ والإغلاق (Save & Unload)", false)
-    saveGrp:Button({
-        Title = "حفظ الإعدادات الآن",
-        Callback = function()
-            saveConfigNow()
-            notifyUser({ Title = "ASH₃ - الحفظ", Content = "تم حفظ الإعدادات بنجاح!", Icon = "save", Duration = 2 })
-        end,
-    })
-    saveGrp:Button({
-        Title = "مسح ملف الحفظ التلقائي",
-        Callback = function()
-            if type(delfile) == "function" then
-                pcall(function() delfile(AUTOSAVE_FILE) end)
-                pcall(function() delfile(AUTOSAVE_FALLBACK_FILE) end)
-            end
-            notifyUser({ Title = "ASH₃ - الحفظ", Content = "تم مسح ملف الحفظ التلقائي", Icon = "trash-2", Duration = 2 })
-        end,
-    })
-    saveGrp:Button({
-        Title = "إغلاق السكربت بالكامل (Unload)",
-        Callback = function()
-            if type(env.ASH3_Cleanup) == "function" then
-                pcall(env.ASH3_Cleanup)
-            end
-        end,
-    })
-end
-
--- [12] التنظيف والتشغيل الخلفي
-env.ASH3_Cleanup = function()
-    State.scriptAlive = false
-    for _, conn in ipairs(State.activeConnections) do
-        pcall(function() conn:Disconnect() end)
-    end
-    State.activeConnections = {}
-    clearAllFruitEsp()
-    clearAllEggEsp()
-    if State.hideOtherFarmsEnabled then
-        pcall(applyHideOtherFarmsState, false)
-    end
-    if UI.weatherLayerFrame then
-        pcall(function() UI.weatherLayerFrame:Destroy() end)
-        UI.weatherLayerFrame = nil
-    end
-    if UI.floatingToggleGui then
-        pcall(function() UI.floatingToggleGui:Destroy() end)
-        UI.floatingToggleGui = nil
-    end
-    if UI.Window and type(UI.Window.Destroy) == "function" then
-        pcall(function() UI.Window:Destroy() end)
-    end
-    destroyAnyLeftoverAsh3Gui()
-    env.ASH3_Cleanup = nil
-end
-
-State.isInitializingUI = false
-createFloatingLogoToggle()
-refreshAllLogos()
-task.defer(setupBackgroundWeatherEffect)
-if State.fpsBoostEnabled then applyFpsBoostState(true) end
-if State.hideOtherFarmsEnabled then applyHideOtherFarmsState(true) end
-readFromMrsClausRewardBillboard()
-updateMrsClausStatusUI()
-updateAutomaticStatusCard()
-
--- حلقة القطف
+-- [10] الحلقات الخلفية
 task.spawn(function()
     while State.scriptAlive do
-        local waitTime = 0.25
-        if State.autoHarvestAllEnabled then
-            collectFruitsWithOptions(nil, true, nil, State.harvestSpeed)
-            local cfg = HARVEST_SPEED_PRESETS[State.harvestSpeed]
-            waitTime = cfg and cfg.loopWait or 0.15
-        elseif State.autoTakeSpecificEnabled then
-            Actions.harvestSpecificOnce()
-            local cfg = HARVEST_SPEED_PRESETS[State.harvestSpeed]
-            waitTime = cfg and cfg.loopWait or 0.15
-        end
-        if State.autoTakeChristmasEnabled then
-            Actions.harvestChristmasOnce()
-            local cfg = HARVEST_SPEED_PRESETS[State.christmasHarvestSpeed]
-            waitTime = math.min(waitTime, cfg and cfg.loopWait or 0.15)
-        end
-        task.wait(math.max(0.03, waitTime))
-    end
-end)
-
--- حلقة الحدث والتسليمين و Candy Cane
-task.spawn(function()
-    while State.scriptAlive do
-        if State.autoMrsClausSubmitEnabled and (os.clock() - State.lastMrsClausSubmitTime >= 2.0) then
-            State.lastMrsClausSubmitTime = os.clock()
-            pcall(function() processMrsClausDelivery(true, false, false) end)
-        end
-        if State.autoSubmitEnabled then
-            pcall(Actions.submitChristmasPlantsOnce)
-        end
-        if State.autoCandyCaneEnabled and not State.isCollectingCandyCanes then
-            task.spawn(Actions.collectCandyCanesOnce)
-        end
-        task.wait(0.8)
-    end
-end)
-
--- حلقة الشراء التلقائي
-task.spawn(function()
-    while State.scriptAlive do
-        if State.autoBuyShopSeedEnabled or State.autoBuyGearEnabled or State.autoBuyEggEnabled
-            or State.autoBuyEnabled or State.autoBuyJingleEnabled
-        then
-            pcall(Actions.autoBuyPass)
-        end
-        task.wait(2.0)
-    end
-end)
-
--- حلقة الزراعة والجرافة والتفقيس والتفضيل والبيع الدوري
-task.spawn(function()
-    while State.scriptAlive do
-        if State.autoPlantEnabled then
-            pcall(Actions.autoPlantPass)
-        end
-        if State.autoShovelEnabled then
-            pcall(Actions.autoShovelPass)
-        end
-        if State.autoHatchEggsEnabled then
-            pcall(function() hatchReadyEggsOnce(false) end)
-        end
-        if State.autoFavoriteEnabled then
-            pcall(function() autoFavoriteMatchingToolsOnce(false) end)
-        end
-        if State.autoSellIntervalEnabled and (os.clock() - State.lastIntervalSellTime >= State.autoSellIntervalSecs) then
-            State.lastIntervalSellTime = os.clock()
-            task.spawn(sellInventoryFruits)
-        end
-        updateAutomaticStatusCard()
-        task.wait(0.4)
-    end
-end)
-
--- حلقة ESP ومراقبة سرعة/قفز اللاعب
-task.spawn(function()
-    while State.scriptAlive do
-        if State.fruitEspEnabled then pcall(updateFruitEspPass) end
-        if State.eggEspEnabled then pcall(updateEggEspPass) end
-        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-        if hum then
-            if State.walkSpeedValue > 16 and hum.WalkSpeed ~= State.walkSpeedValue then
-                hum.WalkSpeed = State.walkSpeedValue
-            end
-            if State.jumpPowerValue > 50 and hum.JumpPower ~= State.jumpPowerValue then
-                hum.UseJumpPower = true
-                hum.JumpPower = State.jumpPowerValue
-            end
-        end
+        pcall(updateFruitEspPass)
+        pcall(updateEggEspPass)
+        pcall(updateAutomaticStatusCard)
         task.wait(0.45)
     end
 end)
 
+task.spawn(function()
+    while State.scriptAlive do
+        readFromMrsClausRewardBillboard()
+        if State.autoMrsClausSubmitEnabled and (os.clock() - State.lastMrsClausSubmitTime >= 0.9) then
+            State.lastMrsClausSubmitTime = os.clock()
+            processMrsClausDelivery(true, false, false)
+        end
+        task.wait(0.35)
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoCandyCaneEnabled then
+            collectCandyCanesOnce(false)
+            task.wait(0.35)
+        else
+            task.wait(0.25)
+        end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoPlantEnabled then
+            plantSelectedSeedsOnce(false)
+            local speedCfg = PLANT_SPEED_PRESETS[State.autoPlantSpeed] or PLANT_SPEED_PRESETS[PLANT_SPEED_MEDIUM]
+            if speedCfg.loopWait <= 0.025 then task.wait() else task.wait(speedCfg.loopWait) end
+        else
+            task.wait(0.2)
+        end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoShovelEnabled then shovelMatchingFruitsOnce(false) task.wait(0.4) else task.wait(0.25) end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoHatchEggsEnabled then hatchReadyEggsOnce(false) task.wait(1.0) else task.wait(0.4) end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoFavoriteEnabled then autoFavoriteMatchingToolsOnce(false) end
+        if State.autoSellIntervalEnabled and (os.clock() - State.lastIntervalSellTime >= State.autoSellIntervalSecs) then
+            State.lastIntervalSellTime = os.clock()
+            sellInventoryFruits()
+        end
+        if State.isBackpackFull and State.autoSellOnFullEnabled then
+            local sold = sellInventoryFruits()
+            if State.scriptAlive and sold then
+                notifyUser({ Title = "ASH₃ - البيع التلقائي", Content = "تم بيع الفواكه لامتلاء الشنطة!", Icon = "coins", Duration = 2 })
+            end
+        end
+        if State.autoTakeChristmasEnabled or State.autoTakeSpecificEnabled or State.autoHarvestAllEnabled then
+            if not canCollectWithBackpackCheck() then
+                if State.autoSellOnFullEnabled then
+                    sellInventoryFruits()
+                elseif not State.notifiedBackpackFull then
+                    State.notifiedBackpackFull = true
+                    notifyUser({ Title = "ASH₃ - الشنطة ممتلئة", Content = "الشنطة فل! تم إيقاف القطف مؤقتاً حتى تفضى", Icon = "pause", Duration = 3 })
+                end
+            else
+                if State.notifiedBackpackFull then
+                    State.notifiedBackpackFull = false
+                    notifyUser({ Title = "ASH₃ - الشنطة", Content = "فضت الشنطة! تم استئناف القطف تلقائياً", Icon = "play", Duration = 2 })
+                end
+                if State.autoTakeChristmasEnabled then
+                    collectFruitsByNameSet(Lists.ChristmasFruitSet, nil, State.christmasHarvestSpeed)
+                end
+                if State.autoHarvestAllEnabled and canCollectWithBackpackCheck() then
+                    collectFruitsWithOptions(nil, true, doesFruitMatchHarvestFilter, State.harvestSpeed)
+                elseif State.autoTakeSpecificEnabled and canCollectWithBackpackCheck() then
+                    local targetSet = buildSpecificFruitSet()
+                    if next(targetSet) then
+                        collectFruitsWithOptions(targetSet, false, doesFruitMatchHarvestFilter, State.harvestSpeed)
+                    end
+                end
+            end
+        else
+            State.notifiedBackpackFull = false
+        end
+
+        local nextWait = 0.25
+        if State.autoTakeChristmasEnabled then
+            local cCfg = HARVEST_SPEED_PRESETS[State.christmasHarvestSpeed] or HARVEST_SPEED_PRESETS[HARVEST_SPEED_FAST]
+            nextWait = math.min(nextWait, cCfg.loopWait)
+        end
+        if State.autoTakeSpecificEnabled or State.autoHarvestAllEnabled then
+            local nCfg = HARVEST_SPEED_PRESETS[State.harvestSpeed] or HARVEST_SPEED_PRESETS[HARVEST_SPEED_FAST]
+            nextWait = math.min(nextWait, nCfg.loopWait)
+        end
+        if nextWait <= 0.03 then
+            task.wait()
+        else
+            task.wait(nextWait)
+        end
+    end
+end)
+
+task.spawn(function()
+    while State.scriptAlive do
+        if State.autoBuyEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedSeeds, Lists.ChristmasSeeds, State.buyAllSeeds), function() return State.autoBuyEnabled end, function(n) fireGameRemote("BuyEventShopStock", n, "Christmas Seeds Shop") end, "Christmas Seeds Shop")
+        end
+        if State.autoBuyJingleEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedJingleItems, Lists.JingleBellsItems, State.buyAllJingle), function() return State.autoBuyJingleEnabled end, function(n) fireGameRemote("BuyEventShopStock", n, "Jingle Bells Shop") end, "Jingle Bells Shop")
+        end
+        if State.autoBuyShopSeedEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedShopSeeds, Lists.ShopSeeds, State.buyAllShopSeeds), function() return State.autoBuyShopSeedEnabled end, function(n) fireGameRemote("BuySeedStock", "Shop", n) end, "Seed Shop")
+        end
+        if State.autoBuyGearEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedGears, Lists.GearItems, State.buyAllGear), function() return State.autoBuyGearEnabled end, function(n) fireGameRemote("BuyGearStock", n) end, "Gear Shop")
+        end
+        if State.autoBuyEggEnabled then
+            buyBatchOnce(extractSelectedList(State.selectedEggs, Lists.PetEggs, State.buyAllEggs), function() return State.autoBuyEggEnabled end, function(n) fireGameRemote("BuyPetEgg", n) end, "Pet Egg Shop")
+        end
+        if State.autoSubmitEnabled then
+            if isChristmasGiftComplete() then
+                if not State.notifiedComplete then
+                    State.notifiedComplete = true
+                    notifyUser({ Title = "ASH₃ - الحدث", Content = "وصل Complete أو اكتمل العداد! تم إيقاف التسليم مؤقتاً", Icon = "pause", Duration = 3 })
+                end
+            else
+                if State.notifiedComplete then
+                    State.notifiedComplete = false
+                    notifyUser({ Title = "ASH₃ - الحدث", Content = "بدأت جولة جديدة! تم استئناف التسليم", Icon = "play", Duration = 2 })
+                end
+                submitAllChristmasFruits()
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- [11] إنشاء النافذة ودالة التنظيف
+UI.Window = WindUI:CreateWindow({
+    Title = "ASH₃",
+    Icon = State.currentLogo,
+    Author = "Grow a Garden",
+    Folder = "ASH3_GrowAGarden",
+    Size = UDim2.fromOffset(480, 320),
+    Transparent = true,
+    Theme = State.currentTheme,
+    Resizable = true,
+    SideBarWidth = 165,
+})
+
+pcall(function() UI.Window:EditOpenButton({ Enabled = false }) end)
+createFloatingLogoToggle()
+
+local function cleanupScriptInstance()
+    saveConfigNow()
+    State.scriptAlive = false
+    State.autoBuyEnabled, State.autoBuyJingleEnabled = false, false
+    State.autoBuyShopSeedEnabled, State.autoBuyGearEnabled, State.autoBuyEggEnabled = false, false, false
+    State.autoSubmitEnabled, State.autoMrsClausSubmitEnabled, State.autoHarvestMrsClausFruit = false, false, false
+    State.autoCandyCaneEnabled = false
+    cancelActiveCandyTween()
+    State.autoPlantEnabled, State.autoShovelEnabled, State.autoHatchEggsEnabled = false, false, false
+    State.autoTakeChristmasEnabled, State.autoTakeSpecificEnabled, State.autoHarvestAllEnabled = false, false, false
+    State.autoFavoriteEnabled, State.autoSellOnFullEnabled, State.autoSellIntervalEnabled = false, false, false
+    State.fruitEspEnabled, State.eggEspEnabled, State.noclipEnabled = false, false, false
+    UI.hookedRewardInner = nil
+
+    clearAllFruitEsp()
+    clearAllEggEsp()
+    if State.hideOtherFarmsEnabled then pcall(applyHideOtherFarmsState, false) end
+
+    for _, conn in ipairs(State.activeConnections) do pcall(function() conn:Disconnect() end) end
+    table.clear(State.activeConnections)
+
+    if UI.floatingToggleGui then pcall(function() UI.floatingToggleGui:Destroy() end) UI.floatingToggleGui = nil end
+    if UI.weatherLayerFrame then pcall(function() UI.weatherLayerFrame:Destroy() end) UI.weatherLayerFrame = nil end
+    pcall(function() UI.Window:Destroy() end)
+    if env.ASH3_Cleanup == cleanupScriptInstance then env.ASH3_Cleanup = nil end
+end
+env.ASH3_Cleanup = cleanupScriptInstance
+
+local function applyEventTheme(themeName)
+    if themeName ~= "Christmas" and themeName ~= "Fall" then
+        themeName = "Christmas"
+    end
+    State.currentTheme = themeName
+    State.currentLogo = (themeName == "Fall") and FALL_LOGO or CHRISTMAS_LOGO
+    registerThemesWithAccent(State.useCustomAccent and State.selectedAccentColor or nil)
+    WindUI:SetTheme(themeName)
+    pcall(function() UI.Window:SetIcon(State.currentLogo) end)
+    if UI.themeDropdown and type(UI.themeDropdown.Select) == "function" then
+        pcall(function() UI.themeDropdown:Select(themeName) end)
+    end
+    setupBackgroundWeatherEffect()
+    refreshAllLogos()
+    updateAutomaticStatusCard()
+    task.delay(0.15, function()
+        refreshAllLogos()
+        setupBackgroundWeatherEffect()
+    end)
+    scheduleAutoSave()
+end
+
+refreshAllLogos()
+task.delay(0.25, function()
+    refreshAllLogos()
+    setupBackgroundWeatherEffect()
+    readFromMrsClausRewardBillboard()
+    updateAutomaticStatusCard()
+    if State.fpsBoostEnabled then applyFpsBoostState(true) end
+    if State.hideOtherFarmsEnabled then applyHideOtherFarmsState(true) end
+end)
+
+-- =========================================================================
+--  [1] تبويب تلقائي | Automatic
+-- =========================================================================
+local AutomaticTab = UI.Window:Tab({
+    Title = "تلقائي | Automatic",
+    Icon = "sprout",
+})
+
+UI.automaticStatusParagraph = AutomaticTab:Paragraph({
+    Title = "حالة المزرعة والحقيبة",
+    Desc = "الحقيبة: 0 عنصر | الثيم: " .. State.currentTheme .. "\nالنشط: متوقف حالياً",
+})
+
+AutomaticTab:Section({ Title = "القطف التلقائي (Auto Harvest)" })
+
+AutomaticTab:Dropdown({
+    Title = "سرعة قطف الفواكه العادية (Harvest Speed)",
+    Desc = "اختر سرعة القطف المناسبة لجهازك (متوسط / سريع / سريع جداً)",
+    Values = { HARVEST_SPEED_MEDIUM, HARVEST_SPEED_FAST, HARVEST_SPEED_VERY_FAST },
+    Value = State.harvestSpeed,
+    Callback = function(rawSpeed)
+        local speedChoice = normalizeSingleChoice(rawSpeed)
+        if speedChoice and HARVEST_SPEED_PRESETS[speedChoice] then
+            State.harvestSpeed = speedChoice
+            scheduleAutoSave()
+            updateAutomaticStatusCard()
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "قطف جميع الفواكه الناضجة تلقائياً (Harvest All)",
+    Desc = "يقطف كل الفواكه الجاهزة في المزرعة (ويحترم فلتر الوزن والتطويرة)",
+    Value = State.autoHarvestAllEnabled,
+    Callback = function(state)
+        State.autoHarvestAllEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر الفواكه المحددة",
+    Desc = "اختر فاكهة أو أكثر (" .. tostring(#Lists.AllFruits) .. " فاكهة + Select All)",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedSpecificFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedSpecificFruits = selected end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر التطويرات (Mutations)",
+    Desc = "حدد التطويرات المطلوبة (أو Select All / بدون تطويرة)",
+    BaseItems = Lists.AllMutations,
+    InitialValue = State.selectedTakeMutations,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedTakeMutations = selected end,
+})
+
+AutomaticTab:Slider({
+    Title = "الحد الأدنى لوزن القطف (Min Weight kg)",
+    Step = 0.5,
+    Value = { Min = 0, Max = 200, Default = State.harvestMinWeight },
+    Callback = function(v) State.harvestMinWeight = v scheduleAutoSave() end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفعيل القطف للفواكه المحددة (Auto Harvest Selected)",
+    Desc = "يقطف الفواكه المطابقة لاختيارك وتطويرتك ووزنك تلقائياً",
+    Value = State.autoTakeSpecificEnabled,
+    Callback = function(state)
+        State.autoTakeSpecificEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - القطف", Content = state and "تم تشغيل القطف التلقائي" or "تم إيقاف القطف التلقائي", Icon = state and "check" or "x", Duration = 2 })
+        end
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "قطف الفواكه المطابقة الآن",
+    Desc = "يقطف الفواكه الناضجة المطابقة فوراً",
+    Callback = function()
+        if not canCollectWithBackpackCheck() then
+            notifyUser({ Title = "ASH₃ - الشنطة ممتلئة", Content = "الشنطة فل! فضّها أولاً", Icon = "alert-circle", Duration = 2 })
+            return
+        end
+        if State.autoHarvestAllEnabled then
+            local count = collectFruitsWithOptions(nil, true, doesFruitMatchHarvestFilter, State.harvestSpeed)
+            notifyUser({ Title = "ASH₃ - القطف", Content = count > 0 and ("تم قطف (" .. tostring(count) .. ") فاكهة!") or "لا توجد فواكه جاهزة", Icon = "sprout", Duration = 2 })
+            return
+        end
+        local targetSet = buildSpecificFruitSet()
+        if not next(targetSet) then
+            notifyUser({ Title = "ASH₃ - القطف", Content = "اختر فاكهة واحدة على الأقل أو فعّل Harvest All!", Icon = "alert-circle", Duration = 2 })
+            return
+        end
+        local count = collectFruitsWithOptions(targetSet, false, doesFruitMatchHarvestFilter, State.harvestSpeed)
+        notifyUser({ Title = "ASH₃ - القطف", Content = count > 0 and ("تم قطف (" .. tostring(count) .. ") فاكهة!") or "لا توجد فواكه جاهزة مطابقة", Icon = "sprout", Duration = 2 })
+    end,
+})
+
+AutomaticTab:Input({
+    Title = "إضافة فاكهة بالاسم (اختياري)",
+    Placeholder = "مثال: Tomato",
+    Value = State.customFruitName,
+    Callback = function(text) State.customFruitName = text or "" scheduleAutoSave() end,
+})
+
+AutomaticTab:Section({ Title = "التفضيل التلقائي (Auto Favorite - حماية من البيع)" })
+
+AutomaticTab:Toggle({
+    Title = "تفعيل التفضيل التلقائي (Auto Favorite)",
+    Desc = "يقفل الفواكه النادرة أو الثقيلة تلقائياً حتى لا يبيعها Auto Sell",
+    Value = State.autoFavoriteEnabled,
+    Callback = function(state)
+        State.autoFavoriteEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if state and not State.isInitializingUI then
+            autoFavoriteMatchingToolsOnce(true)
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفضيل الفواكه المطوّرة تلقائياً (Mutated Fruits)",
+    Value = State.autoFavoriteMutated,
+    Callback = function(state) State.autoFavoriteMutated = state scheduleAutoSave() end,
+})
+
+AutomaticTab:Slider({
+    Title = "تفضيل الفواكه الأثقل من (Min Weight kg)",
+    Step = 1,
+    Value = { Min = 0, Max = 200, Default = State.autoFavoriteMinWeight },
+    Callback = function(v) State.autoFavoriteMinWeight = v scheduleAutoSave() end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "فواكه إضافية للتفضيل الدائم",
+    Desc = "أي فاكهة تختارها هنا سيتم قفلها تلقائياً عند دخول الحقيبة",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedFavoriteFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedFavoriteFruits = selected end,
+})
+
+AutomaticTab:Button({
+    Title = "تفضيل الفواكه المطابقة الآن (Favorite Now)",
+    Callback = function() autoFavoriteMatchingToolsOnce(true) end,
+})
+
+AutomaticTab:Section({ Title = "البيع التلقائي (Auto Sell)" })
+
+AutomaticTab:Toggle({
+    Title = "تفعيل أوتو سيل عند امتلاء الشنطة (Auto Sell on Full)",
+    Desc = "يبيع الفواكه تلقائياً عند امتلاء الشنطة ثم يواصل القطف",
+    Value = State.autoSellOnFullEnabled,
+    Callback = function(state)
+        State.autoSellOnFullEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if state and State.isBackpackFull and not State.isInitializingUI then
+            task.spawn(function()
+                if sellInventoryFruits() and State.scriptAlive then
+                    notifyUser({ Title = "ASH₃ - أوتو سيل", Content = "تم بيع الفواكه وتفريغ الشنطة!", Icon = "coins", Duration = 2 })
+                end
+            end)
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "البيع التلقائي الدوري (Auto Sell Timer)",
+    Desc = "يبيع الفواكه تلقائياً كل مدة زمنية محددة حتى قبل امتلاء الشنطة",
+    Value = State.autoSellIntervalEnabled,
+    Callback = function(state)
+        State.autoSellIntervalEnabled = state
+        State.lastIntervalSellTime = os.clock()
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+AutomaticTab:Slider({
+    Title = "مدة البيع الدوري (بالثواني)",
+    Step = 5,
+    Value = { Min = 5, Max = 120, Default = State.autoSellIntervalSecs },
+    Callback = function(v) State.autoSellIntervalSecs = v scheduleAutoSave() end,
+})
+
+AutomaticTab:Button({
+    Title = "بيع جميع الفواكه الآن (Sell All)",
+    Desc = "يبيع كل الفواكه غير المفضلة الموجودة في حقيبتك فوراً",
+    Callback = function()
+        task.spawn(function()
+            local sold = sellInventoryFruits()
+            if State.scriptAlive then
+                notifyUser({ Title = "ASH₃ - أوتو سيل", Content = sold and "تم بيع جميع الفواكه!" or "لا توجد فواكه للبيع", Icon = "coins", Duration = 2 })
+            end
+        end)
+    end,
+})
+
+AutomaticTab:Section({ Title = "الزراعة التلقائية (Auto Plant)" })
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر البذور للزراعة",
+    Desc = "اختر البذور التي تريد زراعتها تلقائياً من حقيبتك",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedPlantFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedPlantFruits = selected end,
+})
+
+AutomaticTab:Dropdown({
+    Title = "مكان الزراعة",
+    Desc = "تحت قدميك مباشرة أو في مكان عشوائي بالمزرعة",
+    Values = { PLANT_MODE_UNDER_PLAYER, PLANT_MODE_RANDOM },
+    Value = State.autoPlantMode,
+    Callback = function(rawMode)
+        local mode = normalizeSingleChoice(rawMode)
+        if mode == PLANT_MODE_UNDER_PLAYER or mode == PLANT_MODE_RANDOM then
+            State.autoPlantMode = mode
+            scheduleAutoSave()
+        end
+    end,
+})
+
+AutomaticTab:Dropdown({
+    Title = "سرعة الزراعة",
+    Desc = "اختر سرعة الزراعة المناسبة لجهازك",
+    Values = { PLANT_SPEED_SLOW, PLANT_SPEED_MEDIUM, PLANT_SPEED_FAST, PLANT_SPEED_VERY_FAST },
+    Value = State.autoPlantSpeed,
+    Callback = function(rawSpeed)
+        local speedChoice = normalizeSingleChoice(rawSpeed)
+        if speedChoice and PLANT_SPEED_PRESETS[speedChoice] then
+            State.autoPlantSpeed = speedChoice
+            scheduleAutoSave()
+        end
+    end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفعيل الزراعة التلقائية (Auto Plant)",
+    Desc = "يزرع البذور المختارة تلقائياً بالمكان والسرعة المحددة",
+    Value = State.autoPlantEnabled,
+    Callback = function(state)
+        State.autoPlantEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - الزراعة", Content = state and "تم تشغيل الزراعة التلقائية" or "تم إيقاف الزراعة التلقائية", Icon = state and "sprout" or "x", Duration = 2 })
+        end
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "زرع البذور المحددة الآن",
+    Desc = "يزرع البذور المتوفرة في حقيبتك دفعة واحدة",
+    Callback = function() task.spawn(function() plantSelectedSeedsOnce(true) end) end,
+})
+
+AutomaticTab:Input({
+    Title = "إضافة بذرة بالاسم (اختياري)",
+    Placeholder = "مثال: Tomato",
+    Value = State.customPlantFruitName,
+    Callback = function(text) State.customPlantFruitName = text or "" scheduleAutoSave() end,
+})
+
+AutomaticTab:Section({ Title = "الجرافة التلقائية (Auto Shovel)" })
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر الفواكه للحذف",
+    Desc = "حدد الفواكه التي تريد إزالة ثمارها بالجرافة",
+    BaseItems = Lists.AllFruits,
+    InitialValue = State.selectedShovelFruits,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedShovelFruits = selected end,
+})
+
+createSelectAllDropdown(AutomaticTab, {
+    Title = "اختر التطويرة المستهدفة",
+    Desc = "حدد التطويرة المشمولة بشرط الحذف",
+    BaseItems = Lists.AllMutations,
+    InitialValue = State.selectedShovelMutations,
+    SearchBarEnabled = true,
+    OnChanged = function(selected) State.selectedShovelMutations = selected end,
+})
+
+AutomaticTab:Dropdown({
+    Title = "شرط الحذف بالجرافة",
+    Desc = "حذف الفواكه بالتطويرة المختارة أو حذف ما عداها",
+    Values = { SHOVEL_COND_HAS, SHOVEL_COND_WITHOUT },
+    Value = State.autoShovelCondition,
+    Callback = function(rawCond)
+        local cond = normalizeSingleChoice(rawCond)
+        if cond == SHOVEL_COND_HAS or cond == SHOVEL_COND_WITHOUT then
+            State.autoShovelCondition = cond
+            scheduleAutoSave()
+        end
+    end,
+})
+
+AutomaticTab:Slider({
+    Title = "حذف الثمار الأصغر من (Max Weight kg • 0 = الكل)",
+    Step = 0.5,
+    Value = { Min = 0, Max = 200, Default = State.shovelMaxWeight },
+    Callback = function(v) State.shovelMaxWeight = v scheduleAutoSave() end,
+})
+
+AutomaticTab:Toggle({
+    Title = "تفعيل الحذف التلقائي بالجرافة (Auto Shovel)",
+    Desc = "يزيل الثمار المطابقة لشرط الحذف تلقائياً",
+    Value = State.autoShovelEnabled,
+    Callback = function(state)
+        State.autoShovelEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+        if not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - الجرافة", Content = state and "تم تشغيل الجرافة التلقائية" or "تم إيقاف الجرافة التلقائية", Icon = state and "trash-2" or "x", Duration = 2 })
+        end
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "حذف الفواكه المحددة الآن",
+    Desc = "يزيل الثمار المطابقة للاختيار والتطويرة فوراً",
+    Callback = function() task.spawn(function() shovelMatchingFruitsOnce(true) end) end,
+})
+
+AutomaticTab:Input({
+    Title = "إضافة فاكهة للحذف بالاسم (اختياري)",
+    Placeholder = "مثال: Tomato",
+    Value = State.customShovelFruitName,
+    Callback = function(text) State.customShovelFruitName = text or "" scheduleAutoSave() end,
+})
+
+AutomaticTab:Section({ Title = "تفقيس البيض التلقائي (Auto Hatch Eggs)" })
+
+AutomaticTab:Toggle({
+    Title = "تفعيل تفقيس البيض الجاهز تلقائياً (Auto Hatch)",
+    Desc = "يفقس أي بيضة ينتهي مؤقتها في مزرعتك تلقائياً",
+    Value = State.autoHatchEggsEnabled,
+    Callback = function(state)
+        State.autoHatchEggsEnabled = state
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+AutomaticTab:Button({
+    Title = "تفقيس البيض الجاهز الآن (Hatch Ready Now)",
+    Callback = function() task.spawn(function() hatchReadyEggsOnce(true) end) end,
+})
+
+-- =========================================================================
+--  [2] المتاجر | Shops
+-- =========================================================================
+local ShopsTab = UI.Window:Tab({
+    Title = "المتاجر | Shops",
+    Icon = "shopping-cart",
+})
+
+ShopsTab:Section({ Title = "متجر البذور (Seed Shop)" })
+createSelectAllDropdown(ShopsTab, { Title = "اختر البذور", Desc = "حدد البذور المراد شراؤها من المتجر", BaseItems = Lists.ShopSeeds, InitialValue = State.selectedShopSeeds, SearchBarEnabled = true, OnChanged = function(s) State.selectedShopSeeds = s end })
+ShopsTab:Toggle({ Title = "تفعيل الشراء التلقائي للبذور", Value = State.autoBuyShopSeedEnabled, Callback = function(s) State.autoBuyShopSeedEnabled = s scheduleAutoSave() end })
+ShopsTab:Toggle({ Title = "شراء جميع البذور تلقائياً (Buy All)", Value = State.buyAllShopSeeds, Callback = function(s) State.buyAllShopSeeds = s scheduleAutoSave() end })
+ShopsTab:Button({
+    Title = "شراء البذور المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedShopSeeds, Lists.ShopSeeds, State.buyAllShopSeeds)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - المتاجر", Content = "اختر بذرة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuySeedStock", "Shop", n) end, "Seed Shop")
+        notifyUser({ Title = "ASH₃ - المتاجر", Content = "تم طلب شراء (" .. tostring(sent) .. ") بذرة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+ShopsTab:Section({ Title = "متجر الأدوات (Gear Shop)" })
+createSelectAllDropdown(ShopsTab, { Title = "اختر الأدوات", Desc = "الرشاشات والأدوات المساعدة للمزرعة", BaseItems = Lists.GearItems, InitialValue = State.selectedGears, SearchBarEnabled = true, OnChanged = function(s) State.selectedGears = s end })
+ShopsTab:Toggle({ Title = "تفعيل الشراء التلقائي للأدوات", Value = State.autoBuyGearEnabled, Callback = function(s) State.autoBuyGearEnabled = s scheduleAutoSave() end })
+ShopsTab:Toggle({ Title = "شراء جميع الأدوات تلقائياً (Buy All)", Value = State.buyAllGear, Callback = function(s) State.buyAllGear = s scheduleAutoSave() end })
+ShopsTab:Button({
+    Title = "شراء الأدوات المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedGears, Lists.GearItems, State.buyAllGear)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - المتاجر", Content = "اختر أداة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyGearStock", n) end, "Gear Shop")
+        notifyUser({ Title = "ASH₃ - المتاجر", Content = "تم طلب شراء (" .. tostring(sent) .. ") أداة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+ShopsTab:Section({ Title = "متجر البيض (Pet Egg Shop)" })
+createSelectAllDropdown(ShopsTab, { Title = "اختر البيض", Desc = "حدد أنواع البيض المراد شراؤها", BaseItems = Lists.PetEggs, InitialValue = State.selectedEggs, OnChanged = function(s) State.selectedEggs = s end })
+ShopsTab:Toggle({ Title = "تفعيل الشراء التلقائي للبيض", Value = State.autoBuyEggEnabled, Callback = function(s) State.autoBuyEggEnabled = s scheduleAutoSave() end })
+ShopsTab:Toggle({ Title = "شراء جميع البيض تلقائياً (Buy All)", Value = State.buyAllEggs, Callback = function(s) State.buyAllEggs = s scheduleAutoSave() end })
+ShopsTab:Button({
+    Title = "شراء البيض المحدد الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedEggs, Lists.PetEggs, State.buyAllEggs)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - المتاجر", Content = "اختر بيضة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyPetEgg", n) end, "Pet Egg Shop")
+        notifyUser({ Title = "ASH₃ - المتاجر", Content = "تم طلب شراء (" .. tostring(sent) .. ") بيضة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+-- =========================================================================
+--  [3] الحدث | Event
+-- =========================================================================
+local EventTab = UI.Window:Tab({
+    Title = "الحدث | Event",
+    Icon = "sparkles",
+})
+
+EventTab:Section({ Title = "مهام Mrs. Claus (تسليم تلقائي ذكي)" })
+UI.mrsClausStatusParagraph = EventTab:Paragraph({ Title = "الطلب الحالي لـ Mrs. Claus", Desc = "بانتظار قراءة طلب Mrs. Claus..." })
+EventTab:Toggle({
+    Title = "تسليم طلبات Mrs. Claus تلقائياً",
+    Desc = "يقرأ الطلب والوزن والتطويرة، يقطف الفاكهة ويسلمها تلقائياً",
+    Value = State.autoMrsClausSubmitEnabled,
+    Callback = function(s)
+        State.autoMrsClausSubmitEnabled = s
+        scheduleAutoSave()
+        if s and not State.isInitializingUI then
+            task.spawn(function() readFromMrsClausRewardBillboard() processMrsClausDelivery(true, true, true) end)
+        end
+    end,
+})
+EventTab:Toggle({ Title = "قطف الفاكهة المطلوبة تلقائياً", Value = State.autoHarvestMrsClausFruit, Callback = function(s) State.autoHarvestMrsClausFruit = s scheduleAutoSave() end })
+EventTab:Button({
+    Title = "قطف وتسليم الطلب الحالي الآن",
+    Callback = function()
+        task.spawn(function()
+            local ok, tool, weight = processMrsClausDelivery(true, true, true)
+            if ok and tool then notifyUser({ Title = "ASH₃ - Mrs. Claus", Content = "تم تسليم: " .. State.mrsClausRequiredFruit .. " (" .. tostring(weight) .. "kg)", Icon = "gift", Duration = 2 }) end
+        end)
+    end,
+})
+EventTab:Button({
+    Title = "قطف ومسك الفاكهة في اليد فقط",
+    Callback = function()
+        task.spawn(function()
+            local ok, _, weight = processMrsClausDelivery(false, true, true)
+            if ok then notifyUser({ Title = "ASH₃ - Mrs. Claus", Content = "تم مسك " .. State.mrsClausRequiredFruit .. " (" .. tostring(weight) .. "kg)!", Icon = "hand", Duration = 2 }) end
+        end)
+    end,
+})
+
+EventTab:Section({ Title = "التنقل السريع بين الحدائق" })
+EventTab:Button({ Title = "الانتقال إلى الحديقة العادية (Normal Garden)", Callback = function() switchToNormalGarden() notifyUser({ Title = "ASH₃ - الحدائق", Content = "تم الانتقال إلى الحديقة العادية!", Icon = "sprout", Duration = 2 }) end })
+EventTab:Button({ Title = "العودة إلى حديقة الكريسميس (Christmas Garden)", Callback = function() switchToChristmasGarden() notifyUser({ Title = "ASH₃ - الحدائق", Content = "تمت العودة إلى حديقة الكريسميس!", Icon = "snowflake", Duration = 2 }) end })
+
+EventTab:Section({ Title = "هدايا وقطف الحدث" })
+EventTab:Dropdown({
+    Title = "سرعة قطف فواكه الكريسميس (Christmas Harvest Speed)",
+    Desc = "اختر سرعة قطف فواكه الكريسميس (متوسط / سريع / سريع جداً)",
+    Values = { HARVEST_SPEED_MEDIUM, HARVEST_SPEED_FAST, HARVEST_SPEED_VERY_FAST },
+    Value = State.christmasHarvestSpeed,
+    Callback = function(rawSpeed)
+        local speedChoice = normalizeSingleChoice(rawSpeed)
+        if speedChoice and HARVEST_SPEED_PRESETS[speedChoice] then
+            State.christmasHarvestSpeed = speedChoice
+            scheduleAutoSave()
+            updateAutomaticStatusCard()
+        end
+    end,
+})
+EventTab:Toggle({
+    Title = "قطف فواكه الكريسميس تلقائياً",
+    Value = State.autoTakeChristmasEnabled,
+    Callback = function(s)
+        State.autoTakeChristmasEnabled = s
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+EventTab:Button({
+    Title = "قطف فواكه الكريسميس الآن",
+    Callback = function()
+        if not canCollectWithBackpackCheck() then notifyUser({ Title = "ASH₃ - الشنطة ممتلئة", Content = "الشنطة فل! فضّها أولاً", Icon = "alert-circle", Duration = 2 }) return end
+        local count = collectFruitsByNameSet(Lists.ChristmasFruitSet, nil, State.christmasHarvestSpeed)
+        notifyUser({ Title = "ASH₃ - الحدث", Content = count > 0 and ("تم قطف (" .. tostring(count) .. ") فاكهة كريسميس!") or "لا توجد فواكه جاهزة حالياً", Icon = "sprout", Duration = 2 })
+    end,
+})
+EventTab:Toggle({
+    Title = "تسليم فواكه الكريسميس تلقائياً (CHRISTMAS PLANTS)",
+    Desc = "يشغّل ChristmasGiftV2_SubmitAll تلقائياً ويتوقف عند Complete أو اكتمال العداد",
+    Value = State.autoSubmitEnabled,
+    Callback = function(s)
+        State.autoSubmitEnabled = s
+        State.notifiedComplete = false
+        scheduleAutoSave()
+        if s and not State.isInitializingUI then
+            if isChristmasGiftComplete() then State.notifiedComplete = true return end
+            submitAllChristmasFruits()
+        end
+    end,
+})
+EventTab:Button({
+    Title = "تسليم جميع فواكه الكريسميس الآن",
+    Desc = "يستدعي ChristmasGiftV2_SubmitAll لتسليم الكل فوراً",
+    Callback = function()
+        if isChristmasGiftComplete() then
+            notifyUser({ Title = "ASH₃ - الحدث", Content = "وصل Complete أو اكتمل العداد! انتظر انتهاء الوقت أولاً", Icon = "clock", Duration = 2 })
+            return
+        end
+        local ok = submitAllChristmasFruits()
+        notifyUser({
+            Title = "ASH₃ - الحدث",
+            Content = ok and "تم إرسال طلب تسليم جميع فواكه الكريسميس!" or "لم يتم العثور على الريموت ChristmasGiftV2_SubmitAll",
+            Icon = ok and "gift" or "alert-circle",
+            Duration = 2,
+        })
+    end,
+})
+
+EventTab:Section({ Title = "متجر بذور الكريسميس (Christmas Seeds Shop)" })
+createSelectAllDropdown(EventTab, { Title = "اختر بذور الكريسميس", BaseItems = Lists.ChristmasSeeds, InitialValue = State.selectedSeeds, OnChanged = function(s) State.selectedSeeds = s end })
+EventTab:Toggle({ Title = "تفعيل الشراء التلقائي لبذور الكريسميس", Value = State.autoBuyEnabled, Callback = function(s) State.autoBuyEnabled = s scheduleAutoSave() end })
+EventTab:Toggle({ Title = "شراء جميع بذور الكريسميس (Buy All)", Value = State.buyAllSeeds, Callback = function(s) State.buyAllSeeds = s scheduleAutoSave() end })
+EventTab:Button({
+    Title = "شراء بذور الكريسميس المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedSeeds, Lists.ChristmasSeeds, State.buyAllSeeds)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - الحدث", Content = "اختر بذرة من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyEventShopStock", n, "Christmas Seeds Shop") end, "Christmas Seeds Shop")
+        notifyUser({ Title = "ASH₃ - الحدث", Content = "تم طلب شراء (" .. tostring(sent) .. ") بذرة!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+EventTab:Section({ Title = "متجر Jingle Bells (Jingle Bells Shop)" })
+createSelectAllDropdown(EventTab, { Title = "اختر عناصر Jingle Bells", BaseItems = Lists.JingleBellsItems, InitialValue = State.selectedJingleItems, OnChanged = function(s) State.selectedJingleItems = s end })
+EventTab:Toggle({ Title = "تفعيل الشراء التلقائي لـ Jingle Bells", Value = State.autoBuyJingleEnabled, Callback = function(s) State.autoBuyJingleEnabled = s scheduleAutoSave() end })
+EventTab:Toggle({ Title = "شراء جميع عناصر Jingle Bells (Buy All)", Value = State.buyAllJingle, Callback = function(s) State.buyAllJingle = s scheduleAutoSave() end })
+EventTab:Button({
+    Title = "شراء عناصر Jingle Bells المحددة الآن",
+    Callback = function()
+        local targets = extractSelectedList(State.selectedJingleItems, Lists.JingleBellsItems, State.buyAllJingle)
+        if #targets == 0 then notifyUser({ Title = "ASH₃ - الحدث", Content = "اختر عنصر من القائمة أو فعّل Buy All!", Icon = "alert-circle", Duration = 2 }) return end
+        local sent = buyBatchOnce(targets, nil, function(n) fireGameRemote("BuyEventShopStock", n, "Jingle Bells Shop") end, "Jingle Bells Shop")
+        notifyUser({ Title = "ASH₃ - الحدث", Content = "تم طلب شراء (" .. tostring(sent) .. ") عنصر!", Icon = "shopping-cart", Duration = 2 })
+    end,
+})
+
+EventTab:Section({ Title = "Candy Cane Chase (FloatingCollectable)" })
+
+EventTab:Dropdown({
+    Title = "طريقة التجميع",
+    Desc = "اختر: ذكي / انتقال / توين سلس (Tween) / مشي (Walk)",
+    Values = { CANDY_MODE_HYBRID, CANDY_MODE_TELEPORT, CANDY_MODE_TWEEN, CANDY_MODE_WALK },
+    Value = State.candyCaneCollectMode,
+    Callback = function(rawMode)
+        local mode = normalizeSingleChoice(rawMode)
+        if mode == CANDY_MODE_HYBRID or mode == CANDY_MODE_TELEPORT or mode == CANDY_MODE_TWEEN or mode == CANDY_MODE_WALK then
+            State.candyCaneCollectMode = mode
+            if mode ~= CANDY_MODE_TWEEN then cancelActiveCandyTween() end
+            scheduleAutoSave()
+        end
+    end,
+})
+
+EventTab:Slider({
+    Title = "سرعة التوين (Tween Speed • Studs/s)",
+    Step = 5,
+    Value = { Min = 10, Max = 300, Default = State.candyCaneTweenSpeed },
+    Callback = function(v)
+        State.candyCaneTweenSpeed = v
+        scheduleAutoSave()
+    end,
+})
+
+EventTab:Slider({
+    Title = "تأخير الانتقال بين العناصر (ثانية)",
+    Step = 0.05,
+    Value = { Min = 0.05, Max = 2, Default = State.candyCaneDelay },
+    Callback = function(v)
+        State.candyCaneDelay = v
+        scheduleAutoSave()
+    end,
+})
+
+EventTab:Toggle({
+    Title = "العودة لمكانك الأصلي بعد الانتقال",
+    Value = State.candyCaneReturnAfter,
+    Callback = function(s)
+        State.candyCaneReturnAfter = s
+        scheduleAutoSave()
+    end,
+})
+
+EventTab:Toggle({
+    Title = "تفعيل تجميع Candy Cane تلقائياً",
+    Value = State.autoCandyCaneEnabled,
+    Callback = function(s)
+        State.autoCandyCaneEnabled = s
+        if not s then cancelActiveCandyTween() end
+        scheduleAutoSave()
+        updateAutomaticStatusCard()
+    end,
+})
+
+EventTab:Button({
+    Title = "تجميع الموجود الآن",
+    Callback = function()
+        task.spawn(function() collectCandyCanesOnce(true) end)
+    end,
+})
+
+-- =========================================================================
+--  [4] الكاشف | ESP
+-- =========================================================================
+local EspTab = UI.Window:Tab({
+    Title = "الكاشف | ESP",
+    Icon = "eye",
+})
+
+EspTab:Section({ Title = "كاشف الفواكه (Fruit ESP)" })
+EspTab:Toggle({ Title = "تفعيل كاشف الفواكه (Fruit ESP)", Value = State.fruitEspEnabled, Callback = function(s) State.fruitEspEnabled = s scheduleAutoSave() if s then pcall(updateFruitEspPass) else clearAllFruitEsp() end end })
+EspTab:Toggle({ Title = "إظهار الفواكه المطوّرة فقط (Mutated Only)", Value = State.fruitEspMutatedOnly, Callback = function(s) State.fruitEspMutatedOnly = s scheduleAutoSave() if State.fruitEspEnabled then pcall(updateFruitEspPass) end end })
+EspTab:Toggle({ Title = "شمول مزارع اللاعبين الآخرين", Value = State.fruitEspAllFarms, Callback = function(s) State.fruitEspAllFarms = s scheduleAutoSave() if State.fruitEspEnabled then pcall(updateFruitEspPass) end end })
+EspTab:Slider({ Title = "مسافة الكشف (Studs)", Step = 25, Value = { Min = 50, Max = 1000, Default = State.fruitEspMaxDist }, Callback = function(v) State.fruitEspMaxDist = v scheduleAutoSave() end })
+
+EspTab:Section({ Title = "كاشف البيض (Egg ESP)" })
+EspTab:Toggle({ Title = "تفعيل كاشف البيض (مع مؤقت التفقيس)", Value = State.eggEspEnabled, Callback = function(s) State.eggEspEnabled = s scheduleAutoSave() if s then pcall(updateEggEspPass) else clearAllEggEsp() end end })
+EspTab:Toggle({ Title = "شمول بيض اللاعبين الآخرين", Value = State.eggEspAllFarms, Callback = function(s) State.eggEspAllFarms = s scheduleAutoSave() if State.eggEspEnabled then pcall(updateEggEspPass) end end })
+
+-- =========================================================================
+--  [5] اللاعب والأداء | Misc
+-- =========================================================================
+local MiscTab = UI.Window:Tab({
+    Title = "اللاعب والأداء | Misc",
+    Icon = "user",
+})
+
+MiscTab:Section({ Title = "التنقل السريع (Teleports)" })
+MiscTab:Button({ Title = "الانتقال إلى مزرعتك (My Farm)", Callback = function() teleportToMyFarm() end })
+MiscTab:Button({ Title = "الانتقال إلى نقطة البيع (Sell Stand)", Callback = function() teleportPlayerToCFrame(findSellStandCFrame()) end })
+MiscTab:Button({ Title = "الانتقال إلى متجر البذور (Seed Shop)", Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "seed_shop", "seedshop", "sam" }, CFrame.new(62, 4, -46))) end })
+MiscTab:Button({ Title = "الانتقال إلى متجر الأدوات (Gear Shop)", Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "gear_shop", "gearshop", "eloise" }, CFrame.new(-285, 4, -14))) end })
+MiscTab:Button({ Title = "الانتقال إلى منطقة الحدث (Event Area)", Callback = function() teleportPlayerToCFrame(findWorldSpotCFrame({ "naughtyornicemodel", "event", "christmas" }, CFrame.new(-105, 4, -12))) end })
+
+MiscTab:Section({ Title = "حركة اللاعب والحماية" })
+MiscTab:Toggle({ Title = "منع الطرد بسبب الخمول (Anti AFK)", Value = State.antiAfkEnabled, Callback = function(s) State.antiAfkEnabled = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "قفز لا نهائي (Inf Jump)", Value = State.infJumpEnabled, Callback = function(s) State.infJumpEnabled = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "اختراق الأشجار والعوائق (Noclip)", Desc = "يمكّنك من المرور داخل الأشجار والثمار العملاقة دون عوائق", Value = State.noclipEnabled, Callback = function(s) State.noclipEnabled = s scheduleAutoSave() end })
+MiscTab:Slider({ Title = "سرعة المشي (WalkSpeed)", Step = 1, Value = { Min = 16, Max = 250, Default = State.walkSpeedValue }, Callback = function(v) State.walkSpeedValue = v local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") if h then h.WalkSpeed = v end scheduleAutoSave() end })
+MiscTab:Slider({ Title = "قوة القفز (JumpPower)", Step = 1, Value = { Min = 50, Max = 300, Default = State.jumpPowerValue }, Callback = function(v) State.jumpPowerValue = v local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid") if h then h.UseJumpPower = true h.JumpPower = v end scheduleAutoSave() end })
+MiscTab:Button({
+    Title = "إعادة ضبط السرعة والقفز (Reset)",
+    Callback = function()
+        State.walkSpeedValue = 16
+        State.jumpPowerValue = 50
+        local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if h then h.WalkSpeed = 16 h.UseJumpPower = true h.JumpPower = 50 end
+        scheduleAutoSave()
+        notifyUser({ Title = "ASH₃ - الحركة", Content = "تمت إعادة ضبط السرعة والقفز للوضع الطبيعي!", Icon = "rotate-ccw", Duration = 2 })
+    end,
+})
+
+MiscTab:Section({ Title = "تحسين الأداء والفريمات" })
+MiscTab:Toggle({ Title = "تخفيف اللاج والحرارة (FPS Boost)", Value = State.fpsBoostEnabled, Callback = function(s) State.fpsBoostEnabled = s scheduleAutoSave() applyFpsBoostState(s) end })
+MiscTab:Toggle({ Title = "إخفاء مزارع اللاعبين الآخرين (Hide Other Farms)", Value = State.hideOtherFarmsEnabled, Callback = function(s) State.hideOtherFarmsEnabled = s scheduleAutoSave() applyHideOtherFarmsState(s) end })
+
+MiscTab:Section({ Title = "إدارة السيرفر" })
+MiscTab:Toggle({ Title = "العودة التلقائية عند الفصل (Auto Rejoin)", Value = State.autoRejoinEnabled, Callback = function(s) State.autoRejoinEnabled = s scheduleAutoSave() end })
+MiscTab:Button({ Title = "إعادة دخول نفس السيرفر (Rejoin)", Callback = rejoinCurrentServer })
+MiscTab:Button({ Title = "الانتقال إلى سيرفر آخر (Server Hop)", Callback = function() hopToAnotherServer(false) end })
+MiscTab:Button({ Title = "الانتقال لأقل سيرفر لاعبين (Low Player Server)", Callback = function() hopToAnotherServer(true) end })
+
+MiscTab:Section({ Title = "إشعارات ديسكورد (Discord Webhook)" })
+MiscTab:Input({ Title = "رابط الويب هوك (Webhook URL)", Placeholder = "https://discord.com/api/webhooks/...", Value = State.discordWebhookUrl, Callback = function(t) State.discordWebhookUrl = t or "" scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "تفعيل إشعارات ديسكورد", Value = State.discordWebhookEnabled, Callback = function(s) State.discordWebhookEnabled = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "إشعار عند الشراء التلقائي", Value = State.webhookNotifyBuy, Callback = function(s) State.webhookNotifyBuy = s scheduleAutoSave() end })
+MiscTab:Toggle({ Title = "إشعار عند قطف فاكهة بتطويرة", Value = State.webhookNotifyMutation, Callback = function(s) State.webhookNotifyMutation = s scheduleAutoSave() end })
+MiscTab:Button({
+    Title = "إرسال رسالة تجريبية (Test Webhook)",
+    Callback = function()
+        local sent = sendDiscordWebhook("✅ اختبار الاتصال بنجاح!", "سكربت **ASH₃** متصل بقناة الديسكورد وجاهز لإرسال التنبيهات.", 15844367, nil, 0)
+        notifyUser({ Title = "ASH₃ - ديسكورد", Content = sent and "تم إرسال الرسالة التجريبية!" or "تأكد من إدخال رابط Webhook صحيح أولاً!", Icon = sent and "check" or "alert-circle", Duration = 3 })
+    end,
+})
+
+-- =========================================================================
+--  [6] الإعدادات | Settings (Christmas & Fall فقط)
+-- =========================================================================
+local SettingsTab = UI.Window:Tab({
+    Title = "الإعدادات | Settings",
+    Icon = "settings",
+})
+
+SettingsTab:Section({ Title = "التنبيهات داخل اللعبة" })
+SettingsTab:Toggle({
+    Title = "تفعيل إشعارات السكربت",
+    Value = State.notificationsEnabled,
+    Callback = function(s)
+        State.notificationsEnabled = s
+        scheduleAutoSave()
+        if s and not State.isInitializingUI then
+            notifyUser({ Title = "ASH₃ - الإعدادات", Content = "تم تفعيل الإشعارات!", Icon = "bell", Duration = 2 })
+        end
+    end,
+})
+
+SettingsTab:Section({ Title = "المظهر والثيمات (Christmas / Fall)" })
+UI.themeDropdown = SettingsTab:Dropdown({
+    Title = "ثيم الواجهة",
+    Desc = "اختر بين ثيم الكريسميس (ثلج) أو ثيم الخريف (أوراق متساقطة)",
+    Values = { "Christmas", "Fall" },
+    Value = State.currentTheme,
+    Callback = function(v)
+        local t = normalizeSingleChoice(v)
+        if t == "Christmas" or t == "Fall" then
+            applyEventTheme(t)
+        end
+    end,
+})
+
+SettingsTab:Button({
+    Title = "تفعيل ثيم وشعار الكريسميس (Christmas)",
+    Callback = function()
+        applyEventTheme("Christmas")
+        notifyUser({ Title = "ASH₃ - المظهر", Content = "تم تفعيل ثيم الكريسميس!", Icon = CHRISTMAS_LOGO, Duration = 2 })
+    end,
+})
+
+SettingsTab:Button({
+    Title = "تفعيل ثيم وشعار الخريف (Fall)",
+    Callback = function()
+        applyEventTheme("Fall")
+        notifyUser({ Title = "ASH₃ - المظهر", Content = "تم تفعيل ثيم الخريف وأوراق القيقب المتساقطة!", Icon = FALL_LOGO, Duration = 2 })
+    end,
+})
+
+SettingsTab:Colorpicker({
+    Title = "لون التمييز المخصص (Accent)",
+    Default = State.selectedAccentColor,
+    Callback = function(c)
+        State.selectedAccentColor = c
+        if not State.isInitializingUI then
+            State.useCustomAccent = true
+            registerThemesWithAccent(c)
+            WindUI:SetTheme(State.currentTheme)
+        end
+        refreshAllLogos()
+        scheduleAutoSave()
+    end,
+})
+
+SettingsTab:Button({
+    Title = "إعادة ضبط ألوان الثيم الافتراضية",
+    Callback = function()
+        State.useCustomAccent = false
+        registerThemesWithAccent(nil)
+        WindUI:SetTheme(State.currentTheme)
+        refreshAllLogos()
+        scheduleAutoSave()
+        notifyUser({ Title = "ASH₃ - المظهر", Content = "تمت استعادة ألوان ثيم " .. State.currentTheme .. " الأصلية!", Icon = "rotate-ccw", Duration = 2 })
+    end,
+})
+
+SettingsTab:Section({ Title = "الحفظ وإغلاق الواجهة" })
+SettingsTab:Button({ Title = "حفظ الإعدادات يدوياً الآن", Callback = function() saveConfigNow() notifyUser({ Title = "ASH₃ - الحفظ", Content = "تم حفظ جميع إعداداتك بنجاح!", Icon = "save", Duration = 2 }) end })
+SettingsTab:Button({ Title = "إغلاق الواجهة نهائياً", Callback = cleanupScriptInstance })
+
+State.isInitializingUI = false
+saveConfigNow()
