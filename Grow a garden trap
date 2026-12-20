@@ -4391,4 +4391,4 @@ SettingsTab:Button({ Title = "حفظ الإعدادات يدوياً الآن", 
 SettingsTab:Button({ Title = "إغلاق الواجهة نهائياً", Callback = cleanupScriptInstance })
 
 State.isInitializingUI = false
-saveConfigNow()9
+saveConfigNow()
