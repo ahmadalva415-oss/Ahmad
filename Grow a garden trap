@@ -3211,16 +3211,35 @@ local function collectCandyCanesOnce(notifyResult)
         return 0
     end
 
-    local activeMode = State.candyCaneCollectMode
-    if activeMode == CANDY_MODE_TWEEN or activeMode == CANDY_MODE_WALK then
-        local originPos = hrp.Position
-        table.sort(targets, function(a, b)
-            local cfA = getCandyTargetCFrame(a)
-            local cfB = getCandyTargetCFrame(b)
-            local dA = cfA and (cfA.Position - originPos).Magnitude or math.huge
-            local dB = cfB and (cfB.Position - originPos).Magnitude or math.huge
-            return dA < dB
-        end)
+    local visited = {}
+    local function pickNearestCandy()
+        if not hrp or not hrp.Parent then return nil, nil end
+        local currentPos = hrp.Position
+        local sourceList = notifyResult and targets or folder:GetChildren()
+        local nowTime = os.clock()
+        local bestItem, bestCf, bestDist = nil, nil, math.huge
+
+        for _, candidate in ipairs(sourceList) do
+            if candidate.Parent and not visited[candidate]
+                and candidate.Name == "FloatingCollectable"
+                and (candidate:IsA("Model") or candidate:IsA("BasePart"))
+            then
+                local lastT = lastCandyVisit[candidate]
+                if notifyResult or not lastT or (nowTime - lastT) >= 1.5 then
+                    local cf = getCandyTargetCFrame(candidate)
+                    if cf then
+                        local dist = (cf.Position - currentPos).Magnitude
+                        if dist < bestDist then
+                            bestDist = dist
+                            bestItem = candidate
+                            bestCf = cf
+                        end
+                    end
+                end
+            end
+        end
+
+        return bestItem, bestCf
     end
 
     State.isCollectingCandyCanes = true
@@ -3229,13 +3248,14 @@ local function collectCandyCanesOnce(notifyResult)
     local processedCount = 0
 
     local ok, err = pcall(function()
-        for _, item in ipairs(targets) do
-            if not State.scriptAlive then break end
+        while State.scriptAlive do
             if not notifyResult and not State.autoCandyCaneEnabled then break end
-            if not item.Parent then continue end
+            if not folder.Parent then break end
 
-            local targetCf = getCandyTargetCFrame(item)
-            if not targetCf then continue end
+            local item, targetCf = pickNearestCandy()
+            if not item or not targetCf then break end
+
+            visited[item] = true
             lastCandyVisit[item] = os.clock()
 
             if State.candyCaneCollectMode == CANDY_MODE_TWEEN then
