@@ -3083,12 +3083,24 @@ local function submitAllChristmasFruits()
     local ge = getGameEvents()
     local events = ge and ge:FindFirstChild("Events")
     local xmas = events and events:FindFirstChild("Christmas2026Event")
-    local submitRemote = xmas and xmas:FindFirstChild("ChristmasGiftV2_SubmitAll")
-    if not submitRemote then return false end
-    local ok = pcall(function()
-        submitRemote:FireServer()
-    end)
-    return ok
+    if not xmas then return false end
+
+    local treeSubmitRemote = xmas:FindFirstChild("ChristmasTree_SubmitAll")
+    if treeSubmitRemote then
+        local okTree = pcall(function()
+            treeSubmitRemote:FireServer()
+        end)
+        if okTree then return true end
+    end
+
+    local giftSubmitRemote = xmas:FindFirstChild("ChristmasGiftV2_SubmitAll")
+    if giftSubmitRemote then
+        return pcall(function()
+            giftSubmitRemote:FireServer()
+        end)
+    end
+
+    return false
 end
 
 local lastCandyVisit = setmetatable({}, { __mode = "k" })
@@ -4100,7 +4112,7 @@ EventTab:Button({
 })
 EventTab:Toggle({
     Title = "تسليم فواكه الكريسميس تلقائياً (CHRISTMAS PLANTS)",
-    Desc = "يشغّل ChristmasGiftV2_SubmitAll تلقائياً ويتوقف عند Complete أو اكتمال العداد",
+    Desc = "يشغّل ChristmasTree_SubmitAll (أو ChristmasGiftV2_SubmitAll كبديل) ويتوقف عند Complete أو اكتمال العداد",
     Value = State.autoSubmitEnabled,
     Callback = function(s)
         State.autoSubmitEnabled = s
@@ -4114,7 +4126,7 @@ EventTab:Toggle({
 })
 EventTab:Button({
     Title = "تسليم جميع فواكه الكريسميس الآن",
-    Desc = "يستدعي ChristmasGiftV2_SubmitAll لتسليم الكل فوراً",
+    Desc = "يستدعي ChristmasTree_SubmitAll (أو ChristmasGiftV2_SubmitAll) لتسليم الكل فوراً",
     Callback = function()
         if isChristmasGiftComplete() then
             notifyUser({ Title = "ASH₃ - الحدث", Content = "وصل Complete أو اكتمل العداد! انتظر انتهاء الوقت أولاً", Icon = "clock", Duration = 2 })
@@ -4123,7 +4135,7 @@ EventTab:Button({
         local ok = submitAllChristmasFruits()
         notifyUser({
             Title = "ASH₃ - الحدث",
-            Content = ok and "تم إرسال طلب تسليم جميع فواكه الكريسميس!" or "لم يتم العثور على الريموت ChristmasGiftV2_SubmitAll",
+            Content = ok and "تم إرسال طلب تسليم جميع فواكه الكريسميس!" or "لم يتم العثور على الريموت ChristmasTree_SubmitAll أو ChristmasGiftV2_SubmitAll",
             Icon = ok and "gift" or "alert-circle",
             Duration = 2,
         })
@@ -4379,4 +4391,4 @@ SettingsTab:Button({ Title = "حفظ الإعدادات يدوياً الآن", 
 SettingsTab:Button({ Title = "إغلاق الواجهة نهائياً", Callback = cleanupScriptInstance })
 
 State.isInitializingUI = false
-saveConfigNow()
+saveConfigNow()9
